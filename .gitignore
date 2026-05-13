@@ -1,0 +1,11 @@
+venv/
+__pycache__/
+*.pyc
+*.pyo
+downloads_temp/
+*_result.xlsx
+.DS_Store
+.vscode/
+dist/
+build/
+*.spec
