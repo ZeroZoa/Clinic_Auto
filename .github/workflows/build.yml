@@ -19,13 +19,11 @@ jobs:
           python-version: "3.11"
 
       - name: 패키지 설치
-        run: |
-          pip install -r requirements.txt pyinstaller
-          pip uninstall -y pyobjc-core pyobjc-framework-Cocoa pyobjc-framework-Quartz rubicon-objc || true
+        run: pip install -r requirements.txt pyinstaller
 
       - name: EXE 빌드
         run: |
-          python -m PyInstaller --onefile --windowed --name "GCLabs자동조회" --hidden-import selenium.webdriver.chrome.webdriver --hidden-import selenium.webdriver.common.service --hidden-import selenium.webdriver.chrome.service --hidden-import selenium.webdriver.support.ui --hidden-import selenium.webdriver.support.expected_conditions --hidden-import webdriver_manager.chrome --hidden-import webdriver_manager.core.driver_cache --hidden-import bs4 --hidden-import pyautogui --collect-all selenium --collect-all webdriver_manager main.py
+          pyinstaller --onefile --windowed --name "GCLabs자동조회" --hidden-import selenium.webdriver.chrome.webdriver --hidden-import selenium.webdriver.common.service --hidden-import selenium.webdriver.chrome.service --hidden-import selenium.webdriver.support.ui --hidden-import selenium.webdriver.support.expected_conditions --hidden-import webdriver_manager.chrome --hidden-import webdriver_manager.core.driver_cache --hidden-import bs4 --hidden-import pyautogui --collect-all selenium --collect-all webdriver_manager main.py
 
       - name: 빌드 결과 업로드
         uses: actions/upload-artifact@v4
