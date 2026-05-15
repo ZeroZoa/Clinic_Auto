@@ -264,31 +264,28 @@ class App(tk.Tk):
         self.btn_start = tk.Button(
             btn_frame,
             text="조회 시작",
-            font=("맑은 고딕", 13, "bold"),
-            bg="#2a6496",              # 버튼 배경색 (파란색)
-            fg="white",                # 버튼 글자색
-            relief="flat",             # 버튼 테두리 스타일 (평평하게)
-            activebackground="#1e4d6b", # 클릭 시 배경색
-            activeforeground="white",
-            padx=30, pady=12,          # 버튼 내부 여백 (크게 설정)
-            cursor="hand2",            # 마우스 오버 시 손가락 커서
-            command=self._start        # 클릭 시 실행할 함수
+            font=("맑은 고딕", 12, "bold"),
+            bg="#2a6496", fg="white",
+            activebackground="#1e4d6b", activeforeground="white",
+            relief="flat", bd=0, highlightthickness=0, overrelief="flat",
+            padx=24, pady=10,
+            cursor="hand2",
+            command=self._start
         )
-        self.btn_start.pack(side="left", padx=(0, 12))
+        self.btn_start.pack(side="left", padx=(0, 10))
 
-        # 중단 버튼 (초기에는 비활성화)
+        # 중단 버튼 (초기 비활성화)
         self.btn_stop = tk.Button(
             btn_frame,
             text="조회 중단",
-            font=("맑은 고딕", 13),
-            bg="#c0392b",              # 빨간색
-            fg="white",
-            relief="flat",
-            activebackground="#922b21",
-            activeforeground="white",
-            padx=30, pady=12,
+            font=("맑은 고딕", 12),
+            bg="#e74c3c", fg="white",
+            activebackground="#c0392b", activeforeground="white",
+            disabledforeground="#f1a9a0",
+            relief="flat", bd=0, highlightthickness=0, overrelief="flat",
+            padx=24, pady=10,
             cursor="hand2",
-            state="disabled",          # 초기 상태: 비활성화 (조회 시작 후 활성화됨)
+            state="disabled",
             command=self._stop
         )
         self.btn_stop.pack(side="left")
