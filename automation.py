@@ -239,6 +239,14 @@ def read_input_excel(path: str, col_id: str, col_name: str):
 # ══════════════════════════════════════════════════════════════════════════
 # [함수 4] parse_result_table — 검사결과 HTML 파싱
 # ══════════════════════════════════════════════════════════════════════════
+# 녹십자에서 결과 셀에 덧붙이는 검체 안내. 안내 속 숫자는 측정값이 아니다.
+GLUCOSE_COMMENT = re.compile(
+    r"[ \t(]*Glucose\s*치는\s*약물\s*[,，]\s*호르몬\s*[,，]\s*"
+    r"각종\s*질환\s*및\s*혈청\s*분리가\s*안\s*된\s*전혈을\s*"
+    r"방치\s*시킬\s*경우\s*저하될\s*수\s*있습니다[.]?\s*\)?", re.I
+)
+
+
 def parse_result_table(html: str, unit_index=None) -> list[dict]:
     """
     결과 셀에서 지정 항목을 추출하고 HbA1c는 NGSP 값만 읽는다.
@@ -268,6 +276,11 @@ def parse_result_table(html: str, unit_index=None) -> list[dict]:
             value = match.group(1).strip() if match else ""
         else:
             value = _normalize_text(cell)
+        if name == "Glucose(S)":
+            value, removed = GLUCOSE_COMMENT.subn(" ", value)
+            value = value.strip()
+            if removed and not value:
+                continue
         item = {"검사명": name, "결과": value}
         if name in BLOOD_LIMITS and unit_index is not None and unit_index < len(tds):
             item["단위"] = tds[unit_index].get_text(" ", strip=True)
@@ -541,13 +554,8 @@ def flatten_patient(items: list[dict], hormone_note: str = "") -> dict:
     notes = []
     for item in items:
         name, value = item["검사명"], item["결과"]
-        if name in BLOOD_LIMITS:
-            show = _at_limit(name, value, item.get("단위", ""))
-            if show is None:
-                raw = " ".join(filter(None, (value, item.get("단위")))) or "빈 결과"
-                notes.append(f"{name} 기준 비교 불가 ({raw})")
-            if not show:
-                continue
+        if name in BLOOD_LIMITS and not _at_limit(name, value, item.get("단위", "")):
+            continue
         if name in URINE_TESTS and (not value or re.fullmatch(
                 r"negative(?:\s*\(\s*-\s*\))?", value, re.I)):
             continue
@@ -564,7 +572,7 @@ def flatten_patient(items: list[dict], hormone_note: str = "") -> dict:
     if collected["Hb"]:
         names.append("Hct")
     names.extend(name for name in URINE_TESTS if collected[name])
-    lines = [f"{name} | {' / '.join(collected[name]) or 'X'}" for name in names]
+    lines = [f"{name} : {' / '.join(collected[name]) or 'X'}" for name in names]
     record = {"검사결과": "\n".join(lines)}
     if notes:
         record.update({"조회상태": "확인 필요", "_오류": "\n".join(notes)})

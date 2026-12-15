@@ -74,8 +74,8 @@ class AutomationTests(unittest.TestCase):
         items = app.parse_result_table(html)
         self.assertEqual(items, [{"검사명": "HbA1c", "결과": "5.6"}])
         text = app.flatten_patient(items + [{"검사명": "HbA1c", "결과": ""}])["검사결과"]
-        self.assertIn("HbA1c | 5.6 / 결과값 없음", text)
-        self.assertIn("LH | X", text)
+        self.assertIn("HbA1c : 5.6 / 결과값 없음", text)
+        self.assertIn("LH : X", text)
 
     def test_list_and_detail_timeout(self):
         driver = Mock()
@@ -108,7 +108,7 @@ class AutomationTests(unittest.TestCase):
         ]):
             result = app.search_patient(*args)
             self.assertEqual([r["의뢰번호"] for r in result], ["A", "B"])
-            self.assertEqual([r["검사결과"].splitlines()[0] for r in result], ["FSH | 자극검사 별도 확인"] * 2)
+            self.assertEqual([r["검사결과"].splitlines()[0] for r in result], ["FSH : 자극검사 별도 확인"] * 2)
 
     def test_stimulation_filter_by_day(self):
         def order(day, values):
@@ -123,13 +123,13 @@ class AutomationTests(unittest.TestCase):
                 ]
                 app._format_patient_orders(orders, {"2026-12-03"})
                 first, second, third = [record["검사결과"].splitlines() for record, _ in orders]
-                self.assertEqual(first[:3], ["FSH | 자극검사 별도 확인", "LH | 자극검사 별도 확인", "E2 | 17"])
-                self.assertEqual(second[:2], ["FSH | 3.0", "LH | 1.0"])
-                self.assertIn(f"{other} | 당일 중복 여부 확인 필요", third)
-                self.assertIn("E2 | 19", third)
+                self.assertEqual(first[:3], ["FSH : 자극검사 별도 확인", "LH : 자극검사 별도 확인", "E2 : 17"])
+                self.assertEqual(second[:2], ["FSH : 3.0", "LH : 1.0"])
+                self.assertIn(f"{other} : 당일 중복 여부 확인 필요", third)
+                self.assertIn("E2 : 19", third)
                 separate = [order("2026-12-01", [("FSH", "2.5")])]
                 app._format_patient_orders(separate, set())
-                self.assertIn("FSH | 2.5", separate[0][0]["검사결과"].splitlines())
+                self.assertIn("FSH : 2.5", separate[0][0]["검사결과"].splitlines())
 
     def test_numeric_display_boundaries(self):
         cases = {
@@ -152,8 +152,8 @@ class AutomationTests(unittest.TestCase):
                 with self.subTest(name=name, value=value):
                     items = [{"검사명": "Hct", "결과": "42"}, {"검사명": name, "결과": value}]
                     lines = app.flatten_patient(items)["검사결과"].splitlines()
-                    self.assertEqual(f"{name} | {value}" in lines, value in shown)
-                    self.assertEqual("Hct | 42" in lines, name == "Hb" and value in shown)
+                    self.assertEqual(f"{name} : {value}" in lines, value in shown)
+                    self.assertEqual("Hct : 42" in lines, name == "Hb" and value in shown)
 
     def test_threshold_qualifiers_and_units(self):
         self.assertTrue(app._at_limit("Platelet", "150 10³/μL"))
@@ -162,9 +162,9 @@ class AutomationTests(unittest.TestCase):
         for value in ["검사 중", "<22", "21 mmol/L", "20~22", ""]:
             with self.subTest(value=value):
                 row = app.flatten_patient([{"검사명": "BUN", "결과": value}])
-                self.assertEqual(row["조회상태"], "확인 필요")
-                self.assertIn("BUN 기준 비교 불가", row["_오류"])
-                self.assertNotIn("BUN |", row["검사결과"])
+                self.assertNotIn("조회상태", row)
+                self.assertNotIn("_오류", row)
+                self.assertNotIn("BUN :", row["검사결과"])
 
     def test_urine_display(self):
         for name in ["Blood", "Glucose", "Nitrite", "Protein", "Ketone", "Urobilinogen", "Bilirubin", "WBC"]:
@@ -173,7 +173,7 @@ class AutomationTests(unittest.TestCase):
                     key = name + "(RU)"
                     html = f'<tr class="rowColor2"><td></td><td>{name} (RU)</td><td>{value}</td></tr>'
                     lines = app.flatten_patient(app.parse_result_table(html))["검사결과"].splitlines()
-                    self.assertEqual(f"{key} | {value}" in lines, value in {"Trace", "2+", "Positive"})
+                    self.assertEqual(f"{key} : {value}" in lines, value in {"Trace", "2+", "Positive"})
 
     def test_html_to_excel(self):
         values = [("FSH", "4"), ("LH", "3"), ("Estradiol(E2)", "65"), ("Testosterone", "1.7"),
@@ -189,15 +189,32 @@ class AutomationTests(unittest.TestCase):
             app._save_results(dest, [("00123", "테스트", records[0][0])])
             wb = load_workbook(dest)
             self.assertEqual(wb.active["C2"].value.splitlines(), [
-                "FSH | 4", "LH | 3", "E2 | 65", "Testosterone | 1.7", "IGF-1 | 100",
-                "HbA1c | 5.1", "25-(OH) Vitamin D | 22", "Hb | 13.0", "Hct | 39",
-                "Glucose(RU) | Trace", "WBC(RU) | 1+",
+                "FSH : 4", "LH : 3", "E2 : 65", "Testosterone : 1.7", "IGF-1 : 100",
+                "HbA1c : 5.1", "25-(OH) Vitamin D : 22", "Hb : 13.0", "Hct : 39",
+                "Glucose(RU) : Trace", "WBC(RU) : 1+",
             ])
             wb.close()
         bad = html.replace("NGSP:", "N/A:")
         row = app.flatten_patient(app.parse_result_table(bad))
-        self.assertIn("HbA1c | 결과값 없음", row["검사결과"])
+        self.assertIn("HbA1c : 결과값 없음", row["검사결과"])
         self.assertIn("NGSP", row["_오류"])
+
+    def test_glucose_collection_note_is_not_a_measurement(self):
+        note = ("Glucose치는 약물, 호르몬, 각종질환 및 혈청 분리가 안된 전혈을 "
+                "방치시킬 경우 저하될 수 있습니다.")
+        def detail(value):
+            return f'<tr class="rowColor2"><td></td><td>Glucose(S)</td><td>{value}</td><td>mg/dL</td></tr>'
+        for html, expected in [(detail(note), None), (detail("99") + detail(note), None),
+                               (detail("100") + detail(note), "100"),
+                               (detail(f"101<br>({note})"), "101")]:
+            row = app.flatten_patient(app.parse_result_table(html, 3))
+            self.assertNotIn("_오류", row)
+            lines = [line for line in row["검사결과"].splitlines() if line.startswith("Glucose(S)")]
+            self.assertEqual(lines, [f"Glucose(S) : {expected}"] if expected else [])
+        row = app.flatten_patient(app.parse_result_table(detail("재검 중"), 3))
+        self.assertNotIn("조회상태", row)
+        self.assertNotIn("_오류", row)
+        self.assertNotIn("Glucose(S)", row["검사결과"])
 
     def test_workbook_and_stop(self):
         with TemporaryDirectory() as folder:
