@@ -31,9 +31,21 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $exe = (Resolve-Path 'dist/GCLabs자동조회.exe').Path
           $scanner = Join-Path $env:ProgramFiles 'Windows Defender/MpCmdRun.exe'
-          Update-MpSignature -ErrorAction Stop
-          if (-not (Get-MpComputerStatus).AntivirusEnabled) {
-            throw 'Microsoft Defender가 활성화되지 않아 업로드를 중단합니다.'
+          $platform = Get-ChildItem "$env:ProgramData/Microsoft/Windows Defender/Platform/*/MpCmdRun.exe" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+          if ($platform) { $scanner = $platform.FullName }
+          $service = Get-Service WinDefend
+          Write-Host "Defender service: $($service.Status); scanner: $scanner"
+          if ($service.Status -ne 'Running') {
+            & $scanner -WdEnable
+            if ($LASTEXITCODE -ne 0) { throw "Defender 활성화 실패: $LASTEXITCODE" }
+            Start-Service WinDefend -ErrorAction Stop
+          }
+          for ($attempt = 1; $attempt -le 2; $attempt++) {
+            & $scanner -SignatureUpdate -MMPC
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq 2) { throw "Defender 정의 업데이트 실패: $LASTEXITCODE" }
+            Start-Sleep -Seconds 10
           }
           $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
           & $scanner -Scan -ScanType 3 -File $exe -DisableRemediation
