@@ -209,7 +209,7 @@ def read_input_excel(path: str, col_id: str, col_name: str):
     if len(dates) != 1:
         raise ValueError("파일명에 조회 시작일(YYYYMMDD)을 하나만 넣어 주세요.")
     search_date = datetime.strptime(dates[0], "%Y%m%d").date().isoformat()
-    if not col_id or not col_name or col_id == col_name or {col_id, col_name} & set(RESULT_COLUMNS):
+    if not col_id or not col_name or col_id == col_name:
         raise ValueError("차트번호 열과 환자 이름 열을 확인해 주세요.")
     df = pd.read_excel(path, dtype=str, keep_default_na=False)
 
@@ -279,7 +279,7 @@ def parse_result_table(html: str, unit_index=None) -> list[dict]:
 # ══════════════════════════════════════════════════════════════════════════
 # [함수 5] search_patient — 단일 고객 검사결과 조회
 # ══════════════════════════════════════════════════════════════════════════
-RESULT_COLUMNS = ("의뢰일", "의뢰번호", "조회상태", "검사결과", "_오류")
+RESULT_COLUMNS = ("차트번호", "수신자명", "결과")
 
 
 def _grid_state(driver, selector):
@@ -304,31 +304,87 @@ def _fresh_body(driver, selector, before, ready):
     return WebDriverWait(driver, 15, ignored_exceptions=(StaleElementReferenceException,)).until(updated)
 
 
-def _orders(html, patient_id, start, end):
+def _orders(html, patient_id, start, end, column_titles=None):
     table = BeautifulSoup(html, "html.parser")
-    headers = [re.sub(r"\s+", "", cell.get_text()) for cell in table.select("thead tr:last-child th")]
-    def index(*labels):
-        return next((headers.index(label) for label in labels if label in headers), None)
+    if column_titles is None:
+        header = table.select_one("thead")
+        # A grouped header needs the grid's leaf-column metadata.
+        rows = header.find_all("tr", recursive=False) if header else []
+        if len(rows) == 1 and not header.select('[colspan]:not([colspan="1"])'):
+            column_titles = [c.get_text(" ", strip=True) or c.get("title", "")
+                             for c in rows[0].find_all(["th", "td"], recursive=False)]
+    def normalize(text):
+        return re.sub(r"[\s._-]+", "", text).casefold()
 
-    chart = index("차트번호", "등록번호", "차트No", "ChartNo")
-    date = index("의뢰일", "의뢰일자", "의뢰날짜", "접수일", "접수일자")
+    headers = [normalize(title) for title in column_titles or []]
+    def index(*labels):
+        for label in labels:
+            key = normalize(label)
+            if headers.count(key) == 1:
+                return headers.index(key)
+            if key in headers:
+                break
+        return None
+
+    chart = index("차트번호", "등록번호", "차트No", "ChartNo", "차트넘버", "챠트번호",
+                  "환자등록번호", "차트번호(등록번호)")
+    date = index("의뢰일", "의뢰일자", "의뢰날짜", "의뢰일시", "접수일", "접수일자", "접수일시")
     number = index("의뢰번호", "접수번호")
-    if chart is None or date is None:
-        raise ValueError("목록의 차트번호·날짜 열을 확인할 수 없습니다.")
+    grouped = bool(table.select_one("tbody tr.reqDtRow"))
+    if chart is None or (date is None and not grouped):
+        missing = "·".join(k for k, v in (("차트번호", chart), ("의뢰일/접수일", date)) if v is None)
+        titles = ", ".join(t for t in (column_titles or []) if t) or "읽힌 제목 없음"
+        raise ValueError(f"웹 의뢰 목록에서 {missing} 열을 식별하지 못했습니다. 목록 제목: {titles}")
     orders = []
-    for row in table.select("tbody tr.odd, tbody tr.even"):
+    group_date = ""
+    saw_other_patient = False
+    for row in table.select("tbody > tr"):
+        classes = row.get("class", [])
+        if "reqDtRow" in classes:
+            label = row.find("td", recursive=False)
+            match = re.fullmatch(r"검색일자\s*[:：]\s*(\d{4}-\d{2}-\d{2})",
+                                 label.get_text(" ", strip=True) if label else "")
+            group_date = match[1] if match else ""
+            continue
+        if not {"odd", "even"}.intersection(classes):
+            continue
         cells = [td.get_text(" ", strip=True) for td in row.find_all("td", recursive=False)]
-        if max(chart, date, number or 0) >= len(cells):
+        if len(headers) != len(cells):
             raise ValueError("의뢰 목록의 열 구성이 변경되었습니다.")
         raw_chart = cells[chart]
-        raw_date = re.fullmatch(r"(\d{4})[-./]?(\d{2})[-./]?(\d{2})(?:\s+.*)?", cells[date])
+        if re.fullmatch(r"[0-9]+", raw_chart) and raw_chart.zfill(5) != patient_id:
+            saw_other_patient = True
+            continue
+        date_text = cells[date] if date is not None else group_date
+        raw_date = re.fullmatch(r"(\d{4})[-./]?(\d{2})[-./]?(\d{2})(?:\s+.*)?", date_text)
         if not raw_date or not re.fullmatch(r"[0-9]+", raw_chart) or raw_chart.zfill(5) != patient_id:
             raise ValueError("조회 조건과 목록의 환자 또는 날짜가 일치하지 않습니다.")
         day = datetime.strptime("".join(raw_date.groups()), "%Y%m%d").date().isoformat()
         if not start <= day <= end:
             raise ValueError("조회 기간 밖의 의뢰가 표시되었습니다.")
         orders.append((day, cells[number] if number is not None else "", cells))
+    if saw_other_patient and not orders:
+        raise ValueError("조회 조건과 목록의 환자 또는 날짜가 일치하지 않습니다.")
     return orders
+
+
+def _detail_matches(soup, patient_id, number):
+    rows = soup.select("tr.rowColor2")
+    if not rows or not soup.select_one("tr.rowColor2 > td:nth-of-type(3)"):
+        return False
+    if not soup.select_one(".hiddenTdReqNo, .hiddenTdChartNo"):
+        return True  # Older layouts do not expose these identifiers.
+    for row in rows:
+        chart = row.select_one(".hiddenTdChartNo")
+        order = row.select_one(".hiddenTdReqNo")
+        if chart is None or order is None or not number:
+            return False
+        raw_chart = chart.get_text(strip=True)
+        if not raw_chart.isascii() or not raw_chart.isdigit() or raw_chart.zfill(5) != patient_id:
+            return False
+        if order.get_text(strip=True).replace("-", "") != number.replace("-", ""):
+            return False
+    return True
 
 
 def search_patient(driver, search_date, end_date, patient_id, log_fn=print):
@@ -394,7 +450,25 @@ def search_patient(driver, search_date, end_date, patient_id, log_fn=print):
         raise ValueError("의뢰 목록이 여러 페이지입니다. 조회 기간을 줄여 주세요.")
 
     table = driver.find_element(By.CSS_SELECTOR, SEL_LIST_TABLE)
-    orders = _orders(table.get_attribute("outerHTML"), patient_id, search_date, end_date)
+    # DataTables may render the visible header in a separate scrolling table.
+    # Resolve each physical cell to its own column, including reordered columns.
+    titles = driver.execute_script("""
+        const t = arguments[0], dt = window.jQuery?.fn?.dataTable;
+        if (!dt?.isDataTable(t)) return null;
+        const api = jQuery(t).DataTable(), row = t.querySelector('tbody tr.odd, tbody tr.even');
+        if (!row) return null;
+        const titles = [];
+        for (const cell of row.cells) {
+            const idx = api.cell(cell).index();
+            if (!idx) return null;
+            const head = api.column(idx.column).header();
+            if (!head) return null;
+            const title = head.querySelector('.dt-column-title') || head;
+            titles.push(title.textContent.trim() || head.title);
+        }
+        return titles;
+    """, table)
+    orders = _orders(table.get_attribute("outerHTML"), patient_id, search_date, end_date, titles or None)
     if not orders:
         raise ValueError("의뢰 목록을 확인할 수 없습니다.")
     output = []
@@ -403,16 +477,18 @@ def search_patient(driver, search_date, end_date, patient_id, log_fn=print):
         record = {"의뢰일": day, "의뢰번호": number}
         try:
             rows = driver.find_elements(By.CSS_SELECTOR, SEL_LIST_ROWS)
-            if len(rows) != len(orders):
-                raise ValueError("조회 중 의뢰 목록이 변경되었습니다.")
-            actual = BeautifulSoup(rows[i].get_attribute("outerHTML"), "html.parser")
-            if [td.get_text(" ", strip=True) for td in actual.tr.find_all("td", recursive=False)] != expected:
-                raise ValueError("선택할 의뢰가 변경되었습니다.")
+            matches = []
+            for row in rows:
+                actual = BeautifulSoup(row.get_attribute("outerHTML"), "html.parser")
+                if [td.get_text(" ", strip=True) for td in actual.tr.find_all("td", recursive=False)] == expected:
+                    matches.append(row)
+            if len(matches) != 1:
+                raise ValueError("선택할 의뢰를 하나로 확인할 수 없습니다.")
             wait.until(lambda d: d.execute_script("return !window.jQuery || !jQuery.active"))
             before = _grid_state(driver, SEL_RESULT_BODY)
-            ActionChains(driver).move_to_element(rows[i]).click().perform()
+            ActionChains(driver).move_to_element(matches[0]).click().perform()
             html = _fresh_body(driver, SEL_RESULT_BODY, before,
-                               lambda soup: soup.select_one("tr.rowColor2 > td:nth-of-type(3)"))
+                               lambda soup: _detail_matches(soup, patient_id, number))
             headers = driver.execute_script("""
                 const table = document.querySelector(arguments[0]).closest('table');
                 return Array.from(table?.tHead?.rows[table.tHead.rows.length - 1]?.cells || [],
@@ -495,13 +571,19 @@ def flatten_patient(items: list[dict], hormone_note: str = "") -> dict:
     return record
 
 
-def _save_results(path, columns, records):
+def _save_results(path, records):
     wb = Workbook()
     ws = wb.active
 
-    ws.append(columns)
-    for record in records:
-        ws.append([record.get(col, "") for col in columns])
+    ws.append(RESULT_COLUMNS)
+    for chart, name, record in records:
+        lines = []
+        if record.get("검사결과"):
+            lines.append(record["검사결과"])
+        status = record.get("조회상태", "")
+        if status and status != "조회 완료":
+            lines.append(" · ".join(filter(None, [status, record.get("_오류")])))
+        ws.append([chart, name, "\n".join(lines)])
     for row in ws.iter_rows():
         for cell in row:
             cell.data_type = "s"
@@ -631,7 +713,7 @@ def run_automation(
                 records = [{"조회상태": "확인 필요", "_오류": str(exc).split("Stacktrace:")[0]}]
 
             for record in records:
-                all_flat.append({col_id: pid, col_name: name, **record})
+                all_flat.append((pid, name, record))
                 log_fn(f"  {record['조회상태']} {record.get('_오류', '')}".rstrip())
             if progress_fn:
                 progress_fn(i + 1, total)
@@ -644,7 +726,7 @@ def run_automation(
     if not all_flat:
         log_fn("처리 전 중단했습니다.")
         return None
-    _save_results(output_path, [col_id, col_name, *RESULT_COLUMNS], all_flat)
-    warnings = sum(row["조회상태"] in {"확인 필요", "미조회"} for row in all_flat)
+    _save_results(output_path, all_flat)
+    warnings = sum(row["조회상태"] in {"확인 필요", "미조회"} for _, _, row in all_flat)
     log_fn(f"저장 완료 · 확인이 필요한 행 {warnings}건")
     return output_path

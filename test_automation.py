@@ -20,6 +20,48 @@ class AutomationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 app._orders(table(chart, date), "00123", "2026-12-31", "2027-01-04")
 
+    def test_order_header_variants(self):
+        args = "00123", "2026-12-31", "2027-01-04"
+        html = table().replace("<th>", "<td>").replace("</th>", "</td>")
+        html = html.replace("차트번호", "Chart No.").replace("의뢰일", "접수 일시")
+        self.assertEqual(len(app._orders(html, *args)), 2)
+        body = str(app.BeautifulSoup(html, "html.parser").tbody)
+        headers = ["Chart No.", "접수 일시", "의뢰번호"]
+        self.assertEqual(app._orders(body, *args, headers)[0][1], "A")
+        with self.assertRaisesRegex(ValueError, "의뢰일/접수일"):
+            app._orders(body, *args, ["Chart No.", "보고일", "의뢰번호"])
+        with self.assertRaisesRegex(ValueError, "열 구성"):
+            app._orders(body, *args, headers + ["추가"])
+        with self.assertRaisesRegex(ValueError, "환자 또는 날짜"):
+            app._orders(body, "00456", *args[1:], headers)
+
+    def test_dates_grouped_above_mixed_patients(self):
+        def group(day):
+            return f'<tr class="reqDtRow no-hover"><td colspan="2">검색일자 : {day}</td></tr>'
+        def row(patient, order):
+            return f'<tr class="even"><td>{order}</td><td>{patient}</td></tr>'
+        def table_with(body):
+            return "<table><thead><tr><th>의뢰번호</th><th>등록번호</th></tr></thead><tbody>" + body + "</tbody></table>"
+        args = "00123", "2026-12-01", "2026-12-02"
+        body = (group(args[1]) + row("00456", "A") + row("00123", "B") +
+                group(args[2]) + row("00123", "C"))
+        self.assertEqual([r[:2] for r in app._orders(table_with(body), *args)],
+                         [(args[1], "B"), (args[2], "C")])
+        for body in [row("00123", "B") + group(args[1]), group("미상") + row("00123", "B"),
+                     group("2026-11-30") + row("00123", "B")]:
+            with self.assertRaises(ValueError):
+                app._orders(table_with(body), *args)
+
+    def test_detail_patient_and_order_must_match(self):
+        row = ('<tr class="rowColor2"><td></td><td>FSH</td><td>5</td>'
+               '<td class="hiddenTdReqNo">202612010010001</td>'
+               '<td class="hiddenTdChartNo">123</td></tr>')
+        def matches(markup):
+            return app._detail_matches(app.BeautifulSoup(markup, "html.parser"), "00123", "20261201-001-0001")
+        self.assertTrue(matches(row))
+        self.assertFalse(matches(row + row.replace(">123<", ">456<")))
+        self.assertFalse(matches(row.replace("0010001", "0010002")))
+
     def test_same_detail_html(self):
         state = {"cell": "first node", "html": "<tr></tr>", "text": "same"}
         new = {**state, "cell": "replacement node"}
@@ -144,9 +186,9 @@ class AutomationTests(unittest.TestCase):
         app._format_patient_orders(records, set())
         with TemporaryDirectory() as folder:
             dest = Path(folder) / "결과.xlsx"
-            app._save_results(dest, list(app.RESULT_COLUMNS), [records[0][0]])
+            app._save_results(dest, [("00123", "테스트", records[0][0])])
             wb = load_workbook(dest)
-            self.assertEqual(wb.active["D2"].value.splitlines(), [
+            self.assertEqual(wb.active["C2"].value.splitlines(), [
                 "FSH | 4", "LH | 3", "E2 | 65", "Testosterone | 1.7", "IGF-1 | 100",
                 "HbA1c | 5.1", "25-(OH) Vitamin D | 22", "Hb | 13.0", "Hct | 39",
                 "Glucose(RU) | Trace", "WBC(RU) | 1+",
@@ -177,14 +219,17 @@ class AutomationTests(unittest.TestCase):
                 workbook = load_workbook(dest)
                 values = list(workbook.active.values)
                 workbook.close()
-                self.assertEqual([row[4] for row in values[1:]], ["의뢰 없음", "확인 필요"])
-                self.assertIsNone(values[2][5])
+                self.assertEqual(values, [
+                    ("차트번호", "수신자명", "결과"),
+                    ("00123", "테스트", "의뢰 없음"),
+                    ("00456", "샘플", "확인 필요 · 환자 불일치"),
+                ])
                 previous = dest.read_bytes()
                 self.assertIsNone(app.run_automation(*args, log_fn=lambda msg: None, stop_flag=lambda: True))
                 self.assertEqual(previous, dest.read_bytes())
                 with patch.object(app.os, "replace", side_effect=PermissionError):
                     with self.assertRaises(PermissionError):
-                        app._save_results(dest, ["이름"], [{"이름": "테스트"}])
+                        app._save_results(dest, [("00123", "테스트", {"조회상태": "의뢰 없음"})])
                 self.assertEqual(previous, dest.read_bytes())
 
 
