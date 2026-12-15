@@ -6,111 +6,139 @@ GC Labs 검사결과 자동 조회 - 핵심 로직 파일
 이 파일이 하는 일:
   1. 엑셀 파일(yyyymmdd.xlsx)의 파일명에서 날짜를 읽고, 고객 목록(차트번호/수신자명)을 읽는다
   2. Chrome 브라우저를 자동으로 열어 GC Labs 사이트에 로그인한다
-  3. 로그인 직후 뜨는 크롬 보안 팝업을 pyautogui로 닫는다
-  4. 각 고객의 차트번호와 날짜로 검사결과를 조회한다
-     - 날짜: 파일명 날짜(시작일) ~ 파일명 날짜 +2일(종료일)
+  3. 각 고객의 차트번호와 날짜로 검사결과를 조회한다
+     - 날짜: 파일명 날짜(시작일) ~ 파일명 날짜 + N일(종료일, 기본 +4일)
      - 차트번호: 엑셀의 차트번호 컬럼값
-  5. 조회 결과에서 8개 지정 항목(FSH/LH/E2/Tes/DHEA-S/IGF-1/HbA1c/vitD)만 추출한다
-  6. 추출한 결과를 엑셀 한 셀에 저장한다 (없는 항목은 X 표시)
+  4. 기본 혈액검사 7종과 간호팀의 표시 조건에 해당하는 혈액·소변 결과를 정리한다
+  5. 추출한 결과를 보기 좋게 서식 적용된 엑셀 파일로 저장한다 (없는 항목은 X 표시)
 
 GUI(main.py)에서 run_automation() 함수를 호출하는 방식으로 사용됨
 """
 
-# ── 파이썬 기본 내장 라이브러리 ──────────────────────────────────────────
-import re       # 정규표현식: 문자열에서 특정 패턴을 찾거나 제거할 때 사용
-                # 사용처: 검사명에서 【H105】 같은 검사코드 제거
-import time     # 시간 지연: 페이지 로딩 완료를 기다릴 때 사용
-import os       # 파일 경로 처리: 파일명에서 확장자 제거 등
-import pyautogui  # OS 레벨 키보드/마우스 제어: 크롬 보안 팝업(HTML 접근 불가) 닫기용
+from collections import Counter, defaultdict
+from decimal import Decimal
+import unicodedata
+import os
+import re
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from datetime import datetime, timedelta
-# datetime : 문자열 ↔ 날짜 객체 변환
-# timedelta: 날짜 간격 계산 (예: +2일 / 달·년도 경계도 자동 처리)
 
-# ── 외부 설치 라이브러리 ─────────────────────────────────────────────────
-import pandas as pd        # 엑셀 읽기/쓰기 및 표 형태 데이터 처리
-from bs4 import BeautifulSoup  # HTML 파싱: 검사결과 테이블에서 데이터 추출
-
-# ── Selenium: 브라우저 자동화 라이브러리 ────────────────────────────────
+import pandas as pd
+from bs4 import BeautifulSoup
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from selenium import webdriver
-# Chrome 브라우저를 파이썬 코드로 제어하는 핵심 객체
-
-from selenium.webdriver.common.by import By
-# HTML 요소를 찾는 방식 지정 (CSS 셀렉터, ID, XPath 등)
-# 사용처: By.CSS_SELECTOR → "#userid" 같은 CSS 셀렉터로 요소 찾기
-
-from selenium.webdriver.support.ui import WebDriverWait
-# 특정 요소가 나타날 때까지 최대 N초 기다리는 기능
-# time.sleep과 달리 조건이 충족되면 즉시 통과 → 불필요한 대기 없음
-
-from selenium.webdriver.support import expected_conditions as EC
-# WebDriverWait과 함께 사용하는 대기 조건 모음
-# 사용처: EC.presence_of_element_located → 요소가 DOM에 존재할 때까지 대기
-
+from selenium.common.exceptions import StaleElementReferenceException, TimeoutException, WebDriverException
 from selenium.webdriver.chrome.service import Service
-# ChromeDriver 실행 서비스 관리
-
-from webdriver_manager.chrome import ChromeDriverManager
-# 현재 설치된 Chrome 버전에 맞는 ChromeDriver를 자동으로 다운로드/설치
-# → 드라이버 버전 불일치 오류 방지
-
 from selenium.webdriver.common.action_chains import ActionChains
-# 실제 마우스 이동·클릭을 시뮬레이션하는 객체
-# 사용처: JS click()으로는 사이트 이벤트 핸들러가 작동 안 할 때 사용
-
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
+from webdriver_manager.chrome import ChromeDriverManager
 
 # ══════════════════════════════════════════════════════════════════════════
 # 사이트 URL 상수
-# - 상수(constant): 변하지 않는 고정값. 대문자로 작성하는 것이 파이썬 관례
 # ══════════════════════════════════════════════════════════════════════════
 URL_LOGIN = "https://www.gclabs.co.kr/"
-# 로그인 전 접속 주소 (도메인: gclabs.co.kr)
-
-URL_MAIN  = "https://www.gclabs.net/Shared/Main"
-# 로그인 성공 후 이동되는 검사결과 조회 페이지
-# 로그인 후 도메인이 gclabs.co.kr → gclabs.net 으로 바뀜
-
+URL_MAIN = "https://www.gclabs.net/Shared/Main"
 
 # ══════════════════════════════════════════════════════════════════════════
 # CSS 셀렉터 상수
-# - CSS 셀렉터: HTML 요소를 선택하는 문법
-#   #userid        → id="userid" 인 요소
-#   button.btn-green → class="btn-green" 인 button 요소
-# - 아래 값들은 F12 개발자도구로 실제 사이트 HTML을 확인해서 작성함
 # ══════════════════════════════════════════════════════════════════════════
+SEL_ID_INPUT = "#userid"
+SEL_PW_INPUT = "#passwd"
+SEL_LOGIN_BTN = "button.btn.btn-green"
 
-# 로그인 페이지 요소
-SEL_ID_INPUT  = "#userid"               # 아이디 입력창
-SEL_PW_INPUT  = "#passwd"               # 비밀번호 입력창
-SEL_LOGIN_BTN = "button.btn.btn-green"  # 로그인 버튼
+SEL_DATE_RADIO = "#requestDateRadios2"
+SEL_DATE_START = "#reqDaStart"
+SEL_DATE_END = "#reqDaEnd"
+SEL_REG_INPUT = "#inputChatNo"
+SEL_SEARCH_BTN = "#btn_search"
 
-# 검사결과 조회 페이지 - 검색 조건 입력 요소
-SEL_DATE_RADIO = "#requestDateRadios2"  # '기간' 라디오 버튼 (전체 vs 기간 중 기간 선택)
-SEL_DATE_START = "#reqDaStart"          # 의뢰기간 시작일 입력창 (jQuery datepicker)
-SEL_DATE_END   = "#reqDaEnd"            # 의뢰기간 종료일 입력창 (jQuery datepicker)
-SEL_REG_INPUT  = "#inputChatNo"         # 등록번호(=차트번호) 입력창
-SEL_SEARCH_BTN = "#btn_search"          # 조회 버튼
-
-# 검사결과 조회 페이지 - 결과 표시 요소
-SEL_LIST_TABLE  = "#leftGridReqNo"    # 조회 후 왼쪽에 표시되는 의뢰 목록 테이블
-SEL_RESULT_BODY = "#testResultList1"  # 목록에서 행 클릭 시 오른쪽에 표시되는 검사결과 tbody
-
+SEL_LIST_TABLE = "#leftGridReqNo"
+SEL_LIST_TBODY = "#leftGridReqNo tbody"
+SEL_LIST_ROWS = "#leftGridReqNo tbody tr.even, #leftGridReqNo tbody tr.odd"
+SEL_LIST_EMPTY = "#leftGridReqNo tbody td.dataTables_empty"
+SEL_RESULT_BODY = "#testResultList1"
 
 # ══════════════════════════════════════════════════════════════════════════
 # 검사항목 매핑 테이블
-# - key  : 웹 사이트에 표시되는 검사명 (정확히 일치해야 함 / 대소문자·괄호 포함)
-# - value: 결과 엑셀에 저장할 컬럼명
-# - 이 8개 항목만 수집하고 나머지 항목은 무시함
 # ══════════════════════════════════════════════════════════════════════════
-TEST_NAME_MAP = {
-    "FSH":                  "FSH",    # 웹 표기와 동일
-    "LH":                   "LH",     # 웹 표기와 동일
-    "Estradiol(E2)":        "E2",     # 웹: Estradiol(E2)        → 엑셀: E2
-    "Testosterone":         "Tes",    # 웹: Testosterone         → 엑셀: Tes
-    "DHEA-S [ECLIA]":       "DHEA-S", # 웹: DHEA-S [ECLIA]       → 엑셀: DHEA-S
-    "Somatomedin-C(IGF-1)": "IGF-1",  # 웹: Somatomedin-C(IGF-1) → 엑셀: IGF-1
-    "HbA1c":                "HbA1c",  # 웹 표기와 동일
-    "25-(OH) Vitamin D":    "vitD",   # 웹: 25-(OH) Vitamin D    → 엑셀: vitD
+BASIC_TESTS = ("FSH", "LH", "E2", "Testosterone", "IGF-1", "HbA1c", "25-(OH) Vitamin D")
+
+# (이하, 이상, 기준 단위). None인 방향에는 표시 기준이 없다.
+BLOOD_LIMITS = {
+    "TSH": ("0.27", "4.20", "μIU/mL"),
+    "Free T4": ("0.92", "1.68", "ng/dL"),
+    "Prolactin": (None, "100", "ng/mL"),
+    "Platelet": ("150", None, "10³/μL"),
+    "Cholesterol,total": (None, "200", "mg/dL"),
+    "AST(SGOT)": (None, "40", "U/L"),
+    "ALT(SGPT)": (None, "40", "U/L"),
+    "Bilirubin, total": (None, "1.2", "mg/dL"),
+    "BUN": (None, "21", "mg/dL"),
+    "Creatinine": (None, "1.20", "mg/dL"),
+    "Glucose(S)": (None, "100", "mg/dL"),
+    "WBC(B)": ("4.00", "10.00", "10³/μL"),
+    "Hb": ("13.0", "18.0", "g/dL"),
 }
+URINE_TESTS = tuple(f"{name}(RU)" for name in (
+    "Blood", "Glucose", "Nitrite", "Protein", "Ketone", "Urobilinogen", "Bilirubin", "WBC"
+))
+
+
+def _name_key(text):
+    return "".join(text.split()).casefold()
+
+
+TEST_NAMES = {_name_key(name): name for name in (*BASIC_TESTS, *BLOOD_LIMITS, "Hct", *URINE_TESTS)}
+for alias, name in {
+    "Estradiol(E2)": "E2", "Somatomedin-C(IGF-1)": "IGF-1",
+    "Hemoglobin": "Hb", "Hematocrit": "Hct", "Platelet count": "Platelet",
+}.items():
+    TEST_NAMES[_name_key(alias)] = name
+
+
+def _normalize_text(text: str) -> str:
+    return " ".join(text.split())
+
+
+NUMBER = r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?"
+COMPARATOR = r"(?:<=|>=|[<>≤≥])?"
+NGSP = re.compile(rf"\bNGSP\s*[:：=]?\s*({COMPARATOR}\s*{NUMBER})(?![\d.,])(?=\s|%|$)", re.I)
+MEASUREMENT = re.compile(rf"({COMPARATOR})\s*({NUMBER})\s*(.*?)")
+
+
+def _unit_key(unit):
+    return unicodedata.normalize("NFKC", unit).replace(" ", "").replace("^", "").casefold()
+
+
+def _at_limit(name, value, unit=""):
+    """True/False for a definite decision, None if the source needs review."""
+    low, high, expected = BLOOD_LIMITS[name]
+    match = MEASUREMENT.fullmatch(value)
+    if not match:
+        return None
+    bound, raw, suffix = match.groups()
+    if any(_unit_key(u) != _unit_key(expected) for u in (suffix, unit) if u):
+        return None
+    number = Decimal(raw.replace(",", ""))
+    lower = Decimal(low) if low is not None else None
+    upper = Decimal(high) if high is not None else None
+    if bound in ("<", "<=", "≤"):
+        if lower is not None and number <= lower:
+            return True
+        if lower is None and (number < upper or (number == upper and bound == "<")):
+            return False
+        return None
+    if bound in (">", ">=", "≥"):
+        if upper is not None and number >= upper:
+            return True
+        if upper is None and (number > lower or (number == lower and bound == ">")):
+            return False
+        return None
+    return (lower is not None and number <= lower) or (upper is not None and number >= upper)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -118,43 +146,32 @@ TEST_NAME_MAP = {
 # ══════════════════════════════════════════════════════════════════════════
 def setup_driver(headless: bool = False) -> webdriver.Chrome:
     """
-    Selenium용 Chrome 브라우저를 설정하고 실행하는 함수
-
-    매개변수:
-        headless (bool): True  → 브라우저 창을 숨기고 백그라운드 실행
-                         False → 브라우저 창이 화면에 보이게 실행 (기본값)
-
-    반환값:
-        webdriver.Chrome: 이후 코드에서 제어할 Chrome 브라우저 객체
+    Selenium용 Chrome 브라우저를 설정하고 실행하는 함수.
+    크롬 자체 비밀번호 저장/유출 경고 팝업을 옵션으로 차단해
+    OS 레벨 키 입력(pyautogui) 없이 안정적으로 동작하도록 구성.
     """
-    # ChromeOptions: 브라우저 실행 전 옵션을 설정하는 객체
     options = webdriver.ChromeOptions()
 
     if headless:
-        options.add_argument("--headless=new")  # 창 없이 백그라운드 실행
-
-    options.add_argument("--no-sandbox")
-    # 리눅스/도커 환경에서 Chrome이 root 권한으로 실행될 때 필요한 옵션
-    # Windows에서는 효과 없지만 있어도 무방
+        options.add_argument("--headless=new")
 
     options.add_argument("--disable-dev-shm-usage")
-    # /dev/shm 공유 메모리 부족으로 인한 크래시 방지 옵션
-
     options.add_argument("--window-size=1400,900")
-    # 브라우저 창 초기 크기 (너무 작으면 요소가 뷰포트 밖으로 나가 클릭 실패할 수 있음)
+    options.add_argument("--disable-notifications")
+    options.add_argument("--disable-features=PasswordLeakDetection")
 
-    # ChromeDriverManager().install()
-    # → 현재 PC에 설치된 Chrome 버전을 감지해 맞는 ChromeDriver를 자동 다운로드
-    # → 드라이버를 수동으로 관리할 필요 없음
+    prefs = {
+        "credentials_enable_service": False,
+        "profile.password_manager_enabled": False,
+        "profile.password_manager_leak_detection": False,
+    }
+    options.add_experimental_option("prefs", prefs)
+
     driver = webdriver.Chrome(
         service=Service(ChromeDriverManager().install()),
-        options=options
+        options=options,
     )
-
-    # implicitly_wait(10): find_element 호출 시 요소가 없으면 최대 10초 자동 재시도
-    # 페이지 로딩 중 요소가 아직 없을 때 즉시 오류를 내지 않고 대기
-    driver.implicitly_wait(10)
-
+    # 명시적 대기(WebDriverWait)만 사용 (implicitly_wait 혼용 방지)
     return driver
 
 
@@ -162,39 +179,21 @@ def setup_driver(headless: bool = False) -> webdriver.Chrome:
 # [함수 2] login — GC Labs 사이트 로그인
 # ══════════════════════════════════════════════════════════════════════════
 def login(driver: webdriver.Chrome, user_id: str, password: str, log_fn=print):
-    """
-    GC Labs 로그인 페이지에서 아이디/비밀번호를 입력하고 로그인하는 함수
-    로그인 성공 시 gclabs.net 도메인으로 자동 이동됨
-
-    매개변수:
-        driver   : setup_driver()로 생성한 Chrome 브라우저 객체
-        user_id  : GC Labs 로그인 아이디
-        password : GC Labs 로그인 비밀번호
-        log_fn   : 로그 출력 함수
-                   기본값은 print (터미널 출력)
-                   GUI 실행 시 화면 로그창 출력 함수로 교체됨
-    """
+    """GC Labs 로그인 페이지에서 로그인 후 gclabs.net 이동을 대기."""
     log_fn("로그인 중...")
-    driver.get(URL_LOGIN)  # 로그인 페이지로 이동
+    driver.get(URL_LOGIN)
 
     wait = WebDriverWait(driver, 15)
-    # 아이디 입력창이 나타날 때까지 최대 15초 대기 (페이지 로딩 완료 확인)
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, SEL_ID_INPUT)))
 
-    # 아이디 / 비밀번호 입력
     driver.find_element(By.CSS_SELECTOR, SEL_ID_INPUT).send_keys(user_id)
     driver.find_element(By.CSS_SELECTOR, SEL_PW_INPUT).send_keys(password)
 
-    # 로그인 버튼 클릭
-    # 주의: 사이트 배너/팝업 이미지가 버튼을 가릴 수 있어 일반 .click() 실패 가능
-    # → JS로 직접 click() 이벤트를 발생시켜 가림 여부와 무관하게 클릭
     login_btn = driver.find_element(By.CSS_SELECTOR, SEL_LOGIN_BTN)
     driver.execute_script("arguments[0].click();", login_btn)
-    # arguments[0]: execute_script에 전달한 첫 번째 파이썬 변수(login_btn)를 JS에서 참조
 
-    # 로그인 성공 판단: URL에 "gclabs.net"이 포함될 때까지 대기
     wait.until(EC.url_contains("gclabs.net"))
-    log_fn("로그인 완료 ✅")
+    log_fn("로그인 완료")
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -202,127 +201,77 @@ def login(driver: webdriver.Chrome, user_id: str, password: str, log_fn=print):
 # ══════════════════════════════════════════════════════════════════════════
 def read_input_excel(path: str, col_id: str, col_name: str):
     """
-    고객 목록 엑셀 파일을 읽어 조회 날짜와 고객 DataFrame을 반환하는 함수
-
-    파일명 규칙: yyyymmdd.xlsx (예: 20260509.xlsx)
-    → 파일 내부에 날짜 셀이 없어도 파일명에서 자동 파싱
-
-    엑셀 내부 구조:
-        1행 : 헤더 (차트번호, 수신자명, ...)
-        2행~ : 실제 데이터 (55598, 홍길동, ...)
-
-    매개변수:
-        path     : 엑셀 파일 전체 경로 (예: C:/Users/.../20260509.xlsx)
-        col_id   : 차트번호 컬럼명 (GUI 입력값, 예: "차트번호")
-        col_name : 수신자명 컬럼명 (GUI 입력값, 예: "수신자명")
-
-    반환값:
-        search_date  (str)       : "2026-05-09" 형식 날짜 문자열 (조회 시작일)
-        df_customers (DataFrame) : 고객 목록 (차트번호 5자리 정규화 완료)
+    고객 목록 엑셀 파일을 읽어 조회 날짜와 정제된 고객 DataFrame을 반환.
+    파일명에 8자리 날짜(yyyymmdd)가 포함되어 있으면 자동 파싱한다.
     """
-    # 파일 전체 경로에서 파일명만 추출 후 확장자 제거
-    # 예) "C:/Users/.../20260509.xlsx" → "20260509"
     filename = os.path.splitext(os.path.basename(path))[0]
+    dates = re.findall(r"(?<!\d)\d{8}(?!\d)", filename)
+    if len(dates) != 1:
+        raise ValueError("파일명에 조회 시작일(YYYYMMDD)을 하나만 넣어 주세요.")
+    search_date = datetime.strptime(dates[0], "%Y%m%d").date().isoformat()
+    if not col_id or not col_name or col_id == col_name or {col_id, col_name} & set(RESULT_COLUMNS):
+        raise ValueError("차트번호 열과 환자 이름 열을 확인해 주세요.")
+    df = pd.read_excel(path, dtype=str, keep_default_na=False)
 
-    try:
-        # 파일명 "20260509" → 날짜 객체 → "2026-05-09" 문자열 변환
-        # format="%Y%m%d": %Y=4자리연도, %m=2자리월, %d=2자리일
-        search_date = pd.to_datetime(filename, format="%Y%m%d").strftime("%Y-%m-%d")
-    except ValueError:
-        raise ValueError(f"파일명이 yyyymmdd 형식이 아닙니다: {filename}")
-
-    # 엑셀 읽기
-    # header=0     : 첫 번째 행을 컬럼명으로 사용
-    # dtype={...}  : 차트번호 컬럼을 문자열로 강제 읽기
-    #                (숫자로 읽으면 앞자리 0 소실 예: 01234 → 1234)
-    df = pd.read_excel(path, header=0, dtype={col_id: str})
-
-    # 컬럼명 불일치 검사: GUI 입력값과 실제 엑셀 헤더가 다를 경우 안내
     if col_id not in df.columns:
         raise ValueError(
             f"엑셀에서 '{col_id}' 컬럼을 찾을 수 없습니다.\n"
-            f"실제 컬럼명: {list(df.columns)}\n"
-            f"GUI의 '차트번호 컬럼' 값을 실제 컬럼명으로 수정해주세요."
+            f"실제 컬럼명: {list(df.columns)}"
         )
     if col_name not in df.columns:
         raise ValueError(
             f"엑셀에서 '{col_name}' 컬럼을 찾을 수 없습니다.\n"
-            f"실제 컬럼명: {list(df.columns)}\n"
-            f"GUI의 '이름 컬럼' 값을 실제 컬럼명으로 수정해주세요."
+            f"실제 컬럼명: {list(df.columns)}"
         )
 
-    # 차트번호 5자리 정규화
-    # .astype(str) : 숫자형으로 읽혔을 경우 문자열로 변환
-    # .str.strip()  : 앞뒤 공백 제거
-    # .str.zfill(5) : 5자리 미만이면 앞에 '0' 채움 (예: "123" → "00123")
-    df[col_id] = df[col_id].astype(str).str.strip().str.zfill(5)
+    df = df.loc[~df.apply(lambda col: col.str.strip().eq("")).all(axis=1)].copy()
+    ids = df[col_id].str.strip().str.replace(r"\.0$", "", regex=True)
+    invalid = df.index[~ids.str.fullmatch(r"[0-9]+")]
+    if len(invalid):
+        rows = ", ".join(str(i + 2) for i in invalid)
+        raise ValueError(f"차트번호가 비어 있거나 숫자가 아닌 엑셀 행: {rows}")
+    df[col_id] = ids.str.zfill(5)
+    df[col_name] = df[col_name].str.strip()
 
-    return search_date, df
+    return search_date, df.reset_index(drop=True)
 
 
 # ══════════════════════════════════════════════════════════════════════════
 # [함수 4] parse_result_table — 검사결과 HTML 파싱
 # ══════════════════════════════════════════════════════════════════════════
-def parse_result_table(html: str) -> list[dict]:
+def parse_result_table(html: str, unit_index=None) -> list[dict]:
     """
-    검사결과 테이블의 HTML 소스에서 TEST_NAME_MAP에 정의된 8개 항목만 추출
-
-    GC Labs 결과 테이블 구조 (tbody#testResultList1):
-        <tr class="rowColor2">
-            <td>보험코드</td>
-            <td class="openDetail">검사명 【코드】</td>   ← tds[1]
-            <td>결과값</td>                               ← tds[2]  (이상치면 <font>로 감쌈)
-            <td>판정(H/L)</td>                            ← 미사용
-            ...
-        </tr>
-
-    건너뛰는 행:
-        upTstcdBorder 클래스가 있는 행
-        → "DIFF Count", "Urine Routine" 같은 그룹 제목 행 (결과값 없음)
-
-    매개변수:
-        html (str): SEL_RESULT_BODY(#testResultList1)의 outerHTML 문자열
-
-    반환값:
-        list[dict]: [{"검사명": 엑셀컬럼명, "결과": 결과값}, ...]
-        예) [{"검사명": "FSH", "결과": "7.3"}, {"검사명": "HbA1c", "결과": "NGSP: 5.6"}]
+    결과 셀에서 지정 항목을 추출하고 HbA1c는 NGSP 값만 읽는다.
     """
     soup = BeautifulSoup(html, "html.parser")
-    rows = soup.select("tr.rowColor2")  # 결과 데이터 행만 선택
+    rows = soup.select("tr.rowColor2")
     results = []
 
     for tr in rows:
-        # recursive=False: 직계 자식 td만 선택 (중첩 td 무시)
         tds = tr.find_all("td", recursive=False)
         if len(tds) < 3:
-            continue  # td가 3개 미만이면 불완전한 행 → 스킵
+            continue
 
-        # 그룹 제목 행 스킵 (검사명 td에 upTstcdBorder 클래스가 있는 경우)
         name_td = tds[1]
         if "upTstcdBorder" in name_td.get("class", []):
             continue
 
-        # 검사명 추출: 【H105】 같은 검사코드 제거
-        # get_text(separator=" "): 태그 안 텍스트를 공백으로 이어붙임
-        raw_name  = name_td.get_text(separator=" ", strip=True)
-        test_name = re.sub(r"【.*?】", "", raw_name).strip()
-        # re.sub(패턴, 대체문자, 대상문자열)
-        # r"【.*?】": 【로 시작해서 】로 끝나는 최소 매칭 문자열 제거
-
-        # TEST_NAME_MAP에 없는 항목은 무시 (8개만 수집)
-        if test_name not in TEST_NAME_MAP:
+        raw_name = name_td.get_text(separator=" ", strip=True)
+        name = TEST_NAMES.get(_name_key(re.sub(r"【.*?】", "", raw_name)))
+        if name is None:
             continue
-
-        # 결과값 추출
-        # HbA1c처럼 결과가 여러 줄인 경우: "NGSP: 5.6\nIFCC: 38\n..."
-        # → 첫 줄만 사용: split("\n")[0] → "NGSP: 5.6"
-        # strip=False: 줄바꿈 문자를 유지한 채 텍스트 추출 (split 후 strip으로 공백 정리)
-        result_val = tds[2].get_text(strip=False).split("\n")[0].strip()
-
-        results.append({
-            "검사명": TEST_NAME_MAP[test_name],  # 웹 검사명 → 엑셀 컬럼명으로 변환 저장
-            "결과":   result_val,
-        })
+        for br in tds[2].find_all("br"):
+            br.replace_with("\n")
+        cell = tds[2].get_text(" ", strip=True)
+        if name == "HbA1c":
+            match = NGSP.search(cell)
+            value = match.group(1).strip() if match else ""
+        else:
+            value = _normalize_text(cell)
+        item = {"검사명": name, "결과": value}
+        if name in BLOOD_LIMITS and unit_index is not None and unit_index < len(tds):
+            item["단위"] = tds[unit_index].get_text(" ", strip=True)
+        results.append(item)
 
     return results
 
@@ -330,53 +279,71 @@ def parse_result_table(html: str) -> list[dict]:
 # ══════════════════════════════════════════════════════════════════════════
 # [함수 5] search_patient — 단일 고객 검사결과 조회
 # ══════════════════════════════════════════════════════════════════════════
-def search_patient(
-    driver: webdriver.Chrome,
-    search_date: str,
-    end_date: str,
-    patient_id: str,
-    log_fn=print,
-) -> list[dict]:
-    """
-    날짜 범위 + 차트번호로 한 명의 검사결과를 조회하는 함수
+RESULT_COLUMNS = ("의뢰일", "의뢰번호", "조회상태", "검사결과", "_오류")
 
-    조회 흐름:
-        1. 기간 라디오 버튼 선택
-        2. 시작일/종료일 입력 (jQuery datepicker → JS 이벤트로 강제 적용)
-        3. 차트번호 입력
-        4. 조회 버튼 클릭 → 목록 로딩 대기
-        5. 목록 첫 번째 행 클릭 → 결과 패널이 새 데이터로 바뀔 때까지 대기
-        6. 결과 테이블 HTML 파싱
 
-    날짜 + 차트번호 조합으로 결과가 1건으로 특정되므로
-    목록의 첫 번째 행만 클릭하면 됨
+def _grid_state(driver, selector):
+    # Capture text and markup together, after pending jQuery requests settle.
+    return driver.execute_script("""
+        const body = document.querySelector(arguments[0]);
+        if (!body || (window.jQuery && jQuery.active)) return null;
+        const cell = body.querySelector('tr td');
+        return cell && {cell, html: body.outerHTML, text: body.textContent};
+    """, selector)
 
-    매개변수:
-        driver      : Chrome 브라우저 객체
-        search_date : 조회 시작일 "2026-05-09" 형식 (파일명에서 파싱)
-        end_date    : 조회 종료일 "2026-05-11" 형식 (시작일 +2일, run_automation에서 계산)
-        patient_id  : 차트번호 5자리 문자열 (예: "55598")
-        log_fn      : 로그 출력 함수
 
-    반환값:
-        list[dict]: [{"검사명": "FSH", "결과": "7.3"}, ...] 검사항목 리스트
-        결과 없으면 빈 리스트 [] 반환
-    """
+def _fresh_body(driver, selector, before, ready):
+    def updated(d):
+        state = _grid_state(d, selector)
+        if not state:
+            return False
+        if before and state["cell"] == before["cell"] and state["text"] == before["text"]:
+            return False
+        return state["html"] if ready(BeautifulSoup(state["html"], "html.parser")) else False
+
+    return WebDriverWait(driver, 15, ignored_exceptions=(StaleElementReferenceException,)).until(updated)
+
+
+def _orders(html, patient_id, start, end):
+    table = BeautifulSoup(html, "html.parser")
+    headers = [re.sub(r"\s+", "", cell.get_text()) for cell in table.select("thead tr:last-child th")]
+    def index(*labels):
+        return next((headers.index(label) for label in labels if label in headers), None)
+
+    chart = index("차트번호", "등록번호", "차트No", "ChartNo")
+    date = index("의뢰일", "의뢰일자", "의뢰날짜", "접수일", "접수일자")
+    number = index("의뢰번호", "접수번호")
+    if chart is None or date is None:
+        raise ValueError("목록의 차트번호·날짜 열을 확인할 수 없습니다.")
+    orders = []
+    for row in table.select("tbody tr.odd, tbody tr.even"):
+        cells = [td.get_text(" ", strip=True) for td in row.find_all("td", recursive=False)]
+        if max(chart, date, number or 0) >= len(cells):
+            raise ValueError("의뢰 목록의 열 구성이 변경되었습니다.")
+        raw_chart = cells[chart]
+        raw_date = re.fullmatch(r"(\d{4})[-./]?(\d{2})[-./]?(\d{2})(?:\s+.*)?", cells[date])
+        if not raw_date or not re.fullmatch(r"[0-9]+", raw_chart) or raw_chart.zfill(5) != patient_id:
+            raise ValueError("조회 조건과 목록의 환자 또는 날짜가 일치하지 않습니다.")
+        day = datetime.strptime("".join(raw_date.groups()), "%Y%m%d").date().isoformat()
+        if not start <= day <= end:
+            raise ValueError("조회 기간 밖의 의뢰가 표시되었습니다.")
+        orders.append((day, cells[number] if number is not None else "", cells))
+    return orders
+
+
+def search_patient(driver, search_date, end_date, patient_id, log_fn=print):
+    """검증한 의뢰별로 결과 행을 반환한다. 갱신 실패는 조회 오류로 처리한다."""
     wait = WebDriverWait(driver, 15)
-    # 조회 페이지가 준비됐는지 확인: 등록번호 입력창이 나타날 때까지 대기
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, SEL_REG_INPUT)))
 
-    # ── 1. 기간 라디오 버튼 선택 ─────────────────────────────────────
+    # 1. 기간 라디오 버튼 선택
     radio = driver.find_element(By.CSS_SELECTOR, SEL_DATE_RADIO)
     if not radio.is_selected():
-        # is_selected(): 이미 선택된 경우 재클릭 방지
         driver.execute_script("arguments[0].click();", radio)
-        time.sleep(0.3)  # 라디오 클릭 후 날짜 입력창이 활성화될 때까지 대기
 
-    # ── 2. 날짜 입력 ─────────────────────────────────────────────────
-    # 날짜 입력창이 jQuery datepicker 방식이라 단순 value 설정으로는 적용 안 됨
-    # → JS로 value 설정 후 change/blur/input 이벤트를 강제 발생시켜 datepicker에 인식시킴
-    driver.execute_script("""
+    # 2. 날짜 입력 (jQuery datepicker 이벤트 강제 전파)
+    driver.execute_script(
+        """
         var start = document.querySelector(arguments[0]);
         var end   = document.querySelector(arguments[1]);
         start.value = arguments[2];
@@ -385,131 +352,215 @@ def search_patient(
             start.dispatchEvent(new Event(evt, { bubbles: true }));
             end.dispatchEvent(new Event(evt, { bubbles: true }));
         });
-    """, SEL_DATE_START, SEL_DATE_END, search_date, end_date)
-    # arguments[0]: 시작일 셀렉터  arguments[1]: 종료일 셀렉터
-    # arguments[2]: 시작일 값      arguments[3]: 종료일 값
-    time.sleep(0.2)  # 이벤트 처리 완료 대기
-
-    # ── 3. 차트번호 입력 ─────────────────────────────────────────────
-    reg_input = driver.find_element(By.CSS_SELECTOR, SEL_REG_INPUT)
-    reg_input.clear()               # 이전 고객 차트번호 삭제
-    reg_input.send_keys(patient_id)  # 새 차트번호 입력
-
-    # ── 4. 조회 버튼 클릭 → 목록 로딩 대기 ──────────────────────────
-    driver.find_element(By.CSS_SELECTOR, SEL_SEARCH_BTN).click()
-
-    # 목록 테이블에 실제 데이터 행(tr.even 또는 tr.odd)이 나타날 때까지 최대 15초 대기
-    # tr.even/tr.odd: 실제 데이터 행 / reqDtRow(날짜 구분행)는 제외
-    try:
-        wait.until(EC.presence_of_element_located((
-            By.CSS_SELECTOR,
-            f"{SEL_LIST_TABLE} tbody tr.even, {SEL_LIST_TABLE} tbody tr.odd"
-        )))
-    except Exception:
-        log_fn("  ⚠ 조회 결과 없음")
-        return []
-
-    time.sleep(0.3)  # 목록 행 전체 렌더링 완료 대기
-
-    # ── 5. 목록 첫 번째 행 클릭 → 결과 패널 업데이트 대기 ────────────
-    first_row = driver.find_element(
-        By.CSS_SELECTOR,
-        f"{SEL_LIST_TABLE} tbody tr.even, {SEL_LIST_TABLE} tbody tr.odd"
+        """,
+        SEL_DATE_START,
+        SEL_DATE_END,
+        search_date,
+        end_date,
     )
 
-    # 클릭 전 현재 결과 패널 HTML 저장
-    # → 클릭 후 패널이 바뀌었는지 비교할 기준값으로 사용
-    # → 이전 환자 데이터를 현재 환자 결과로 오인하는 문제 방지
+    # 3. 차트번호 입력
+    reg_input = driver.find_element(By.CSS_SELECTOR, SEL_REG_INPUT)
+    reg_input.clear()
+    reg_input.send_keys(patient_id)
+
+    inputs = [(SEL_DATE_START, search_date), (SEL_DATE_END, end_date), (SEL_REG_INPUT, patient_id)]
+    if not radio.is_selected() or any(driver.find_element(By.CSS_SELECTOR, selector).get_property("value") != expected
+                                      for selector, expected in inputs):
+        raise ValueError("화면에 입력된 기간 또는 차트번호가 조회 조건과 다릅니다.")
+    wait.until(lambda d: d.execute_script("return !window.jQuery || !jQuery.active"))
+    before = _grid_state(driver, SEL_LIST_TBODY)
+    driver.find_element(By.CSS_SELECTOR, SEL_SEARCH_BTN).click()
     try:
-        old_html = driver.find_element(
-            By.CSS_SELECTOR, SEL_RESULT_BODY
-        ).get_attribute("outerHTML")
-    except Exception:
-        old_html = ""
+        body = _fresh_body(driver, SEL_LIST_TBODY, before,
+                           lambda soup: soup.select_one("td.dataTables_empty, tr.even, tr.odd"))
+    except TimeoutException as exc:
+        raise ValueError("의뢰 목록 갱신을 확인하지 못했습니다.") from exc
+    empty = BeautifulSoup(body, "html.parser").select_one("td.dataTables_empty")
+    if empty:
+        label = _normalize_text(empty.get_text(" ", strip=True)).lower()
+        if re.fullmatch(
+            r"(?:조회된?|검색된?|해당)?\s*(?:조회|검색)?\s*(?:결과|데이터|자료|내역|정보|의뢰)"
+            r"(?:가|이)?\s*없(?:습니다|음)[.!]?|no (?:matching records found|data available in table)"
+            r"|(?:조회 결과\s*)?0건", label
+        ):
+            return []
+        raise ValueError("의뢰 목록이 비어 있으나 조회 완료를 확인할 수 없습니다.")
+    if driver.execute_script("""
+        const t = document.querySelector(arguments[0]);
+        if (!window.jQuery || !jQuery.fn.dataTable || !jQuery.fn.dataTable.isDataTable(t)) return false;
+        return jQuery(t).DataTable().page.info().pages > 1;
+    """, SEL_LIST_TABLE):
+        raise ValueError("의뢰 목록이 여러 페이지입니다. 조회 기간을 줄여 주세요.")
 
-    # 행을 화면 중앙으로 스크롤: 테이블 헤더가 행을 가리면 클릭 실패하므로 중앙 정렬
-    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", first_row)
-    time.sleep(0.3)  # 스크롤 완료 대기
-
-    # ActionChains로 실제 마우스 클릭 시뮬레이션
-    # JS click()은 사이트의 클릭 이벤트 핸들러를 트리거하지 못하는 경우가 있어
-    # ActionChains(실제 마우스 동작)를 사용
-    ActionChains(driver).move_to_element(first_row).click().perform()
-
-    # 결과 패널이 새 데이터로 교체될 때까지 최대 10초 polling
-    # 조건: HTML이 이전과 달라졌고 && 결과 행(rowColor2)이 존재함
-    deadline = time.time() + 10
-    while time.time() < deadline:
+    table = driver.find_element(By.CSS_SELECTOR, SEL_LIST_TABLE)
+    orders = _orders(table.get_attribute("outerHTML"), patient_id, search_date, end_date)
+    if not orders:
+        raise ValueError("의뢰 목록을 확인할 수 없습니다.")
+    output = []
+    collected_orders = []
+    for i, (day, number, expected) in enumerate(orders):
+        record = {"의뢰일": day, "의뢰번호": number}
         try:
-            new_html = driver.find_element(
-                By.CSS_SELECTOR, SEL_RESULT_BODY
-            ).get_attribute("outerHTML")
-            if new_html != old_html and "rowColor2" in new_html:
-                break  # 새 데이터로 교체 완료 → 루프 탈출
-        except Exception:
-            pass
-        time.sleep(0.3)  # 0.3초마다 재확인
-    else:
-        # while 루프가 break 없이 끝난 경우 (10초 초과)
-        log_fn("  ⚠ 검사결과 패널 업데이트 대기 시간 초과")
-        return []
+            rows = driver.find_elements(By.CSS_SELECTOR, SEL_LIST_ROWS)
+            if len(rows) != len(orders):
+                raise ValueError("조회 중 의뢰 목록이 변경되었습니다.")
+            actual = BeautifulSoup(rows[i].get_attribute("outerHTML"), "html.parser")
+            if [td.get_text(" ", strip=True) for td in actual.tr.find_all("td", recursive=False)] != expected:
+                raise ValueError("선택할 의뢰가 변경되었습니다.")
+            wait.until(lambda d: d.execute_script("return !window.jQuery || !jQuery.active"))
+            before = _grid_state(driver, SEL_RESULT_BODY)
+            ActionChains(driver).move_to_element(rows[i]).click().perform()
+            html = _fresh_body(driver, SEL_RESULT_BODY, before,
+                               lambda soup: soup.select_one("tr.rowColor2 > td:nth-of-type(3)"))
+            headers = driver.execute_script("""
+                const table = document.querySelector(arguments[0]).closest('table');
+                return Array.from(table?.tHead?.rows[table.tHead.rows.length - 1]?.cells || [],
+                                  cell => cell.textContent.trim());
+            """, SEL_RESULT_BODY)
+            unit_index = next((i for i, header in enumerate(headers or [])
+                               if _name_key(header) in {"단위", "unit", "units"}), None)
+            items = parse_result_table(html, unit_index)
+            collected_orders.append((record, items))
+            record["조회상태"] = "조회 완료" if items else "대상 항목 없음"
+        except (ValueError, WebDriverException) as exc:
+            reason = "상세 결과 갱신 시간 초과" if isinstance(exc, TimeoutException) else str(exc).split("Stacktrace:")[0].strip()
+            record.update({"조회상태": "확인 필요", "_오류": reason})
+            output.append(record)
+            # An outstanding detail request could arrive during the next click.
+            for next_day, next_number, _ in orders[i + 1:]:
+                output.append({"의뢰일": next_day, "의뢰번호": next_number, "조회상태": "미조회",
+                               "_오류": "앞선 의뢰의 상세 결과를 확인할 수 없어 중단했습니다."})
+            break
+        output.append(record)
+    incomplete_days = {r["의뢰일"] for r in output if r["조회상태"] in {"확인 필요", "미조회"}}
+    _format_patient_orders(collected_orders, incomplete_days)
+    return output
 
-    time.sleep(0.3)  # 결과 테이블 전체 렌더링 완료 대기
 
-    # ── 6. 결과 테이블 HTML 파싱 ─────────────────────────────────────
-    tbody_html = driver.find_element(
-        By.CSS_SELECTOR, SEL_RESULT_BODY
-    ).get_attribute("outerHTML")
-    # outerHTML: 해당 요소 자신을 포함한 전체 HTML 문자열
-
-    parsed = parse_result_table(tbody_html)
-    log_fn(f"  {len(parsed)}개 항목 수집")
-    return parsed
+STIMULATION_TESTS = {"FSH", "LH"}
 
 
-# ══════════════════════════════════════════════════════════════════════════
-# [함수 6] flatten_patient — 검사항목 리스트 → 엑셀 1셀 텍스트 변환
-# ══════════════════════════════════════════════════════════════════════════
-def flatten_patient(items: list[dict]) -> dict:
-    """
-    search_patient()가 반환한 검사항목 리스트를 엑셀 한 셀에 저장할 텍스트로 변환
+def _format_patient_orders(orders, incomplete_days):
+    """한 환자의 의뢰를 모두 읽은 뒤, 의뢰일별 반복 측정을 일반 결과에서 제외한다."""
+    measurements = Counter(
+        (record["의뢰일"], item["검사명"])
+        for record, items in orders
+        for item in items
+        if item["검사명"] in STIMULATION_TESTS and item["결과"]
+    )
+    repeated_days = {day for (day, _), count in measurements.items() if count >= 2}
+    for record, items in orders:
+        day = record["의뢰일"]
+        note = ""
+        if day in repeated_days:
+            note = "자극검사 별도 확인"
+        elif day in incomplete_days:
+            note = "당일 중복 여부 확인 필요"
+        record.update(flatten_patient(items, note))
 
-    변환 규칙:
-        - TEST_NAME_MAP 순서대로 8개 항목을 출력
-        - 조회된 항목: "FSH: 7.3" 형태로 표시
-        - 조회 안 된 항목: "E2: X" 형태로 표시
 
-    출력 예시 (한 셀 안에 줄바꿈으로 구분):
-        FSH: 7.3
-        LH: 5.8
-        E2: X
-        Tes: 9.91
-        DHEA-S: 65.3
-        IGF-1: 137.0
-        HbA1c: NGSP: 5.6
-        vitD: 66.7
-
-    매개변수:
-        items (list[dict]): search_patient()의 반환값
-
-    반환값:
-        {"검사결과": "FSH: 7.3\nLH: 5.8\n..."} 형태의 딕셔너리
-        → run_automation에서 차트번호/수신자명과 합쳐져 최종 엑셀 행이 됨
-    """
-    # 8개 항목 전부 "X"로 초기화
-    # dict comprehension: {key: value for key in iterable}
-    # TEST_NAME_MAP.values() = ["FSH", "LH", "E2", "Tes", "DHEA-S", "IGF-1", "HbA1c", "vitD"]
-    collected = {col: "X" for col in TEST_NAME_MAP.values()}
-
-    # 조회된 항목의 결과값으로 "X" 덮어쓰기
+def flatten_patient(items: list[dict], hormone_note: str = "") -> dict:
+    collected = defaultdict(list)
+    notes = []
     for item in items:
-        col_name = item["검사명"]  # parse_result_table에서 이미 TEST_NAME_MAP 컬럼명으로 변환됨
-        if col_name in collected:
-            collected[col_name] = item["결과"]
+        name, value = item["검사명"], item["결과"]
+        if name in BLOOD_LIMITS:
+            show = _at_limit(name, value, item.get("단위", ""))
+            if show is None:
+                raw = " ".join(filter(None, (value, item.get("단위")))) or "빈 결과"
+                notes.append(f"{name} 기준 비교 불가 ({raw})")
+            if not show:
+                continue
+        if name in URINE_TESTS and (not value or re.fullmatch(
+                r"negative(?:\s*\(\s*-\s*\))?", value, re.I)):
+            continue
+        if name == "HbA1c" and not value:
+            notes.append("HbA1c NGSP 수치 확인 필요")
+        collected[name].append(value or "결과값 없음")
 
-    # {"FSH": "7.3", "LH": "5.8", ...} → ["FSH: 7.3", "LH: 5.8", ...] → 줄바꿈으로 연결
-    lines = [f"{name}: {val}" for name, val in collected.items()]
-    return {"검사결과": "\n".join(lines)}
+    if hormone_note:
+        for name in STIMULATION_TESTS:
+            if collected[name]:
+                collected[name] = [hormone_note]
+
+    names = [*BASIC_TESTS, *(name for name in BLOOD_LIMITS if collected[name])]
+    if collected["Hb"]:
+        names.append("Hct")
+    names.extend(name for name in URINE_TESTS if collected[name])
+    lines = [f"{name} | {' / '.join(collected[name]) or 'X'}" for name in names]
+    record = {"검사결과": "\n".join(lines)}
+    if notes:
+        record.update({"조회상태": "확인 필요", "_오류": "\n".join(notes)})
+    return record
+
+
+def _save_results(path, columns, records):
+    wb = Workbook()
+    ws = wb.active
+
+    ws.append(columns)
+    for record in records:
+        ws.append([record.get(col, "") for col in columns])
+    for row in ws.iter_rows():
+        for cell in row:
+            cell.data_type = "s"
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+
+    header_fill = PatternFill(start_color="F2F4F6", end_color="F2F4F6", fill_type="solid")
+    header_font = Font(name="맑은 고딕", size=10, bold=True, color="191F28")
+    body_font = Font(name="맑은 고딕", size=10, color="191F28")
+    thin_border = Border(
+        bottom=Side(style="thin", color="E5E8EB"),
+        top=Side(style="thin", color="E5E8EB"),
+        left=Side(style="thin", color="E5E8EB"),
+        right=Side(style="thin", color="E5E8EB"),
+    )
+
+    for cell in ws[1]:
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = thin_border
+    ws.row_dimensions[1].height = 26
+
+    for row_idx in range(2, ws.max_row + 1):
+        max_lines = 1
+        for col_idx in range(1, ws.max_column + 1):
+            cell = ws.cell(row=row_idx, column=col_idx)
+            cell.font = body_font
+            cell.border = thin_border
+            val_str = str(cell.value or "")
+            line_count = val_str.count("\n") + 1
+            if line_count > max_lines:
+                max_lines = line_count
+            cell.alignment = Alignment(
+                horizontal="left" if line_count > 1 else "center",
+                vertical="top" if line_count > 1 else "center",
+                wrap_text=True,
+            )
+        line_height = 13.5 if max_lines > 25 else 16
+        ws.row_dimensions[row_idx].height = min(409, max(22, max_lines * line_height + 8))
+
+    # 열 너비 자동 조정
+    for col in ws.columns:
+        col_letter = col[0].column_letter
+        max_len = 10
+        for cell in col:
+            for line in str(cell.value or "").splitlines():
+                width = sum(2 if ord(ch) > 127 else 1 for ch in line)
+                if width > max_len:
+                    max_len = width
+        ws.column_dimensions[col_letter].width = min(max_len + 4, 48)
+
+    with NamedTemporaryFile(dir=Path(path).parent, suffix=".xlsx", delete=False) as temp:
+        temporary = Path(temp.name)
+    try:
+        wb.save(temporary)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -525,141 +576,75 @@ def run_automation(
     log_fn=print,
     progress_fn=None,
     stop_flag=None,
+    *, days_offset: int = 4,
 ):
     """
-    전체 자동화 프로세스를 순서대로 실행하는 함수
-    main.py의 _start()에서 별도 스레드로 호출됨 (GUI 멈춤 방지)
-
-    실행 순서:
-        [1/4] 엑셀 읽기     → 조회 날짜(시작일/종료일) + 고객 목록 추출
-        [2/4] 로그인        → 브라우저 실행 → 로그인 → 크롬 팝업 닫기 → 조회 페이지 이동
-        [3/4] 고객별 조회   → 차트번호로 검사결과 조회 → 결과 수집
-        [4/4] 엑셀 저장     → 수집한 결과를 엑셀 파일로 저장
-
-    날짜 계산:
-        - 시작일: 파일명에서 파싱한 날짜 (예: 20260509 → "2026-05-09")
-        - 종료일: 시작일 + 2일 (예: "2026-05-11")
-        - 날짜 계산은 여기서 1회만 수행하고 search_patient에 인자로 전달
-          (매 고객마다 반복 계산하는 낭비 제거)
-
-    매개변수:
-        user_id     : GC Labs 로그인 아이디
-        password    : GC Labs 로그인 비밀번호
-        excel_path  : 고객 목록 엑셀 경로 (yyyymmdd.xlsx 형식)
-        col_id      : 차트번호 컬럼명
-        col_name    : 수신자명 컬럼명
-        output_path : 결과 저장 엑셀 경로
-        log_fn      : 로그 출력 함수 (GUI 화면에 실시간 표시)
-        progress_fn : 진행률 업데이트 함수 (progress_fn(현재순번, 전체수) 형태로 호출)
-                      None이면 진행률 업데이트 안 함
-        stop_flag   : 중단 여부 확인 함수 (stop_flag() → True면 중단)
-                      None이면 중단 기능 없음
-
-    반환값:
-        output_path (str): 저장 완료된 결과 파일 경로
+    전체 자동화 프로세스를 순서대로 실행하는 함수.
     """
-    log_fn("=" * 45)
-    log_fn("  GC Labs 자동 조회 시작")
-    log_fn("=" * 45)
+    log_fn("GC Labs 검사결과 자동 조회를 시작합니다.")
 
-    # ── [1/4] 엑셀 읽기 ──────────────────────────────────────────────
-    log_fn("\n[1/4] 엑셀 파일 읽는 중...")
+    # [1/4] 엑셀 읽기
+    log_fn("[1/4] 엑셀 파일 읽는 중...")
+    if not isinstance(days_offset, int) or days_offset < 0:
+        raise ValueError("조회 기간은 0 이상의 정수여야 합니다.")
+    if Path(output_path).exists() and Path(excel_path).samefile(output_path):
+        raise ValueError("환자 명단과 다른 결과 파일을 선택해 주세요.")
     search_date, df_customers = read_input_excel(excel_path, col_id, col_name)
     total = len(df_customers)
 
-    # 날짜 계산: 여기서 1회만 수행 → search_patient에 인자로 전달
-    # timedelta(days=2): 달·년도 경계(예: 12/30 → 1/1)도 자동 처리
+    if total == 0:
+        raise ValueError("엑셀 파일에 유효한 고객(차트번호) 데이터가 없습니다.")
+
     end_date = (
-        datetime.strptime(search_date, "%Y-%m-%d") + timedelta(days=4)
+        datetime.strptime(search_date, "%Y-%m-%d") + timedelta(days=days_offset)
     ).strftime("%Y-%m-%d")
 
-    log_fn(f"  조회 기간: {search_date} ~ {end_date}")
-    log_fn(f"  총 {total}명")
+    log_fn(f"조회 기간: {search_date} ~ {end_date} (총 {total}명)")
 
-    # ── [2/4] 브라우저 시작 & 로그인 ─────────────────────────────────
-    log_fn("\n[2/4] 브라우저 시작...")
+    # [2/4] 브라우저 시작 & 로그인
+    log_fn("[2/4] 브라우저 시작 및 로그인 중...")
+    if stop_flag and stop_flag():
+        log_fn("처리 전 중단했습니다.")
+        return None
     driver = setup_driver(headless=False)
-    all_flat = []  # 전체 고객 결과를 담을 리스트
+    all_flat = []
 
     try:
         login(driver, user_id, password, log_fn)
 
-        # 로그인 직후 크롬 보안 팝업 닫기
-        # HTML에 접근 불가한 크롬 자체 팝업이므로 pyautogui로 OS 레벨 Enter 입력
-        time.sleep(2)              # 팝업이 완전히 렌더링될 때까지 대기
-        pyautogui.press('enter')   # 실제 Enter 키 입력으로 팝업 닫기
-        time.sleep(0.5)            # 팝업 닫힘 완료 대기
-        log_fn("팝업 닫음 ✅")
-
-        # 조회 페이지로 이동 (최초 1회만 / 이후 고객 순회 시 페이지 재이동 없음)
-        driver.get(URL_MAIN)
-        WebDriverWait(driver, 15).until(
-            EC.presence_of_element_located((By.CSS_SELECTOR, SEL_REG_INPUT))
-        )
-
-        # ── [3/4] 고객별 순회 조회 ───────────────────────────────────
-        log_fn("\n[3/4] 고객별 조회 시작...")
-
         for i, (_, row) in enumerate(df_customers.iterrows()):
-            # enumerate(): (순번, 값) 쌍으로 순회
-            # iterrows(): DataFrame 각 행을 (인덱스, Series) 튜플로 반환
-            # (_, row): 인덱스는 사용 안 하므로 _ 로 무시
-
-            # 중단 버튼 확인: stop_flag()가 True면 루프 탈출
             if stop_flag and stop_flag():
-                log_fn("\n⛔ 사용자 중단 요청")
+                log_fn("⛔ 사용자 중단 요청으로 조회를 종료합니다.")
                 break
 
-            pid  = str(row[col_id]).strip()
+            pid = str(row[col_id]).strip()
             name = str(row[col_name]).strip()
-            log_fn(f"\n  [{i + 1}/{total}] {name} ({pid})")
+            log_fn(f"[{i + 1}/{total}] {name} ({pid})")
 
             try:
-                # 조회: 날짜 범위 + 차트번호로 검사결과 가져오기
-                # end_date는 이미 위에서 계산된 값을 전달 (매번 재계산 불필요)
-                items = search_patient(driver, search_date, end_date, pid, log_fn)
+                # Each patient starts with a fresh document and detail panel.
+                driver.get(URL_MAIN)
+                records = search_patient(driver, search_date, end_date, pid, log_fn)
+                if not records:
+                    records = [{"조회상태": "의뢰 없음"}]
+            except (ValueError, WebDriverException) as exc:
+                records = [{"조회상태": "확인 필요", "_오류": str(exc).split("Stacktrace:")[0]}]
 
-                # 8개 항목을 한 셀 텍스트로 정리
-                flat = flatten_patient(items)
-                flat[col_id]   = pid
-                flat[col_name] = name
-
-            except Exception as e:
-                # 개별 고객 오류는 기록만 하고 다음 고객으로 계속 진행
-                log_fn(f"  ❌ 오류: {e}")
-                flat = {col_id: pid, col_name: name, "_오류": str(e)}
-
-            all_flat.append(flat)
-
-            # 진행률 업데이트 (GUI 프로그레스바 갱신)
-            # → 결과 저장 직후 바로 업데이트해 직원이 진행 상황을 즉시 확인 가능
+            for record in records:
+                all_flat.append({col_id: pid, col_name: name, **record})
+                log_fn(f"  {record['조회상태']} {record.get('_오류', '')}".rstrip())
             if progress_fn:
                 progress_fn(i + 1, total)
-
-            # 다음 고객 조회 전 대기
-            # 결과 패널이 완전히 초기화되기 전에 다음 조회가 시작되는 것을 방지
-            time.sleep(1.5)
-
     finally:
-        # 정상 완료 / 오류 / 중단 어느 경우에도 반드시 브라우저 종료
-        driver.quit()
+        try:
+            driver.quit()
+        except WebDriverException:
+            log_fn("브라우저 종료 상태를 확인하지 못했습니다.")
 
-    # ── [4/4] 결과 엑셀 저장 ─────────────────────────────────────────
-    log_fn("\n[4/4] 결과 저장 중...")
-
-    # 딕셔너리 리스트 → DataFrame (표 형태)으로 변환
-    df_results = pd.DataFrame(all_flat)
-
-    # 차트번호, 수신자명을 맨 앞 컬럼으로 배치 (나머지는 그 뒤)
-    front_cols = [col_id, col_name]
-    other_cols = [c for c in df_results.columns if c not in front_cols]
-    df_results = df_results[front_cols + other_cols]
-
-    # 엑셀 파일 저장 (index=False: 행 번호 컬럼 제외)
-    df_results.to_excel(output_path, index=False)
-
-    log_fn(f"\n{'=' * 45}")
-    log_fn(f"  ✅ 완료! 저장: {output_path}")
-    log_fn(f"{'=' * 45}")
-
+    if not all_flat:
+        log_fn("처리 전 중단했습니다.")
+        return None
+    _save_results(output_path, [col_id, col_name, *RESULT_COLUMNS], all_flat)
+    warnings = sum(row["조회상태"] in {"확인 필요", "미조회"} for row in all_flat)
+    log_fn(f"저장 완료 · 확인이 필요한 행 {warnings}건")
     return output_path

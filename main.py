@@ -1,538 +1,303 @@
-"""
-main.py
-=======
-GC Labs 검사결과 자동 조회 - GUI(화면) 파일
+"""GC Labs 검사 결과 조회용 데스크톱 화면."""
 
-이 파일이 하는 일:
-  - tkinter 라이브러리로 GUI 창을 만들고 표시
-  - 사용자가 입력한 아이디/비밀번호/파일 경로를 받아
-    automation.py의 run_automation() 함수를 호출
-  - 조회 진행 상황을 실시간 로그와 프로그레스바로 표시
-
-tkinter: 파이썬에 기본 내장된 GUI 라이브러리 (별도 설치 불필요)
-"""
-
-# ── 파이썬 기본 내장 라이브러리 ──────────────────────────────────────────
-import os          # 파일 경로 처리 (확장자 제거, 파일 존재 확인 등)
-import threading   # 멀티스레딩: 조회 작업을 별도 스레드에서 실행 (GUI 멈춤 방지)
-import tkinter as tk                         # GUI 기본 모듈 (창, 버튼, 레이블 등)
-from tkinter import ttk, filedialog, messagebox
-# ttk: 더 세련된 스타일의 위젯 (프로그레스바, 스크롤바 등)
-# filedialog: 파일 열기/저장 대화상자
-# messagebox: 알림/경고/오류 팝업창
-from datetime import datetime  # 현재 시간 표시 (로그 타임스탬프용)
-
-# ── 같은 프로젝트의 자동화 모듈 가져오기 ───────────────────────────────
-from automation import run_automation  # automation.py의 메인 실행 함수
+from datetime import datetime
+from math import hypot
+from pathlib import Path
+from queue import Empty, Queue
+import os
+import subprocess
+import sys
+from threading import Event, Thread
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
 
 
-# ══════════════════════════════════════════════════════════════════════════
-# 기본 설정값 상수
-# - 엑셀 파일의 실제 헤더명과 일치해야 함
-# - GUI 입력창의 초기값으로 사용됨
-# ══════════════════════════════════════════════════════════════════════════
-DEFAULT_COL_ID   = "차트번호"  # 고객 엑셀의 차트번호 컬럼 헤더명
-DEFAULT_COL_NAME = "수신자명"  # 고객 엑셀의 수신자명 컬럼 헤더명
+BG = "#f2f4f6"
+INK = "#191f28"
+MUTED = "#4e5968"
+BLUE = "#3182f6"
+FONT = "Apple SD Gothic Neo" if sys.platform == "darwin" else "맑은 고딕"
 
 
-# ══════════════════════════════════════════════════════════════════════════
-# App 클래스 — 전체 GUI 앱
-# - tk.Tk를 상속받아 메인 창 역할을 하는 클래스
-# - 클래스: 관련된 데이터(변수)와 기능(함수)을 하나로 묶는 파이썬 문법
-# ══════════════════════════════════════════════════════════════════════════
+def _rounded_tile(root, fill, surface, radius=9):
+    """Stretch the center of this tile while keeping its four corners intact."""
+    size = 2 * radius + 1
+    tile = tk.PhotoImage(master=root, width=size, height=size)
+    inside = [channel // 257 for channel in root.winfo_rgb(fill)]
+    outside = [channel // 257 for channel in root.winfo_rgb(surface)]
+    for y in range(size):
+        pixels = []
+        for x in range(size):
+            distance = hypot(x - radius, y - radius)
+            coverage = min(1, max(0, radius + 0.5 - distance))
+            rgb = [round(a + (b - a) * coverage) for a, b in zip(outside, inside)]
+            pixels.append("#%02x%02x%02x" % tuple(rgb))
+        tile.put("{" + " ".join(pixels) + "}", to=(0, y))
+    return tile
+
+
 class App(tk.Tk):
     def __init__(self):
-        """
-        앱 초기화 함수
-        - __init__: 클래스 인스턴스가 생성될 때 자동으로 호출되는 함수
-        - super().__init__(): 부모 클래스(tk.Tk)의 초기화 실행 (창 생성)
-        """
         super().__init__()
-
-        # 창 제목 설정
-        self.title("GC Labs 검사결과 자동 조회")
-
-        # 창 크기 조절 가능 여부 설정 (True, True = 가로/세로 모두 조절 가능)
-        self.resizable(True, True)
-
-        # 최소 창 크기 지정 (이보다 작게는 줄어들지 않음)
-        self.minsize(700, 700)
-
-        # 초기 창 크기 설정 및 화면 가운데 배치
-        self._center_window(760, 740)
-
-        # 배경색 설정 (연한 회색)
-        self.configure(bg="#f4f6f9")
-
-        # ── 앱 상태 변수 ──────────────────────────────────────────────
-        # 중단 버튼을 눌렀는지 여부 (False=실행중, True=중단요청)
-        self._stop_flag = False
-        # 현재 조회가 실행 중인지 여부
-        self._running = False
-
-        # 창이 닫힐 때(X 버튼) 브라우저도 함께 종료하기 위한 핸들러 등록
+        self.title("GC Labs · 검사 결과 조회")
+        icon = tk.PhotoImage(master=self, file=str(Path(__file__).with_name("assets") / "robot.png"))
+        self.iconphoto(True, icon)
+        self.configure(bg=BG)
+        self.minsize(600, 640)
+        self.geometry("760x740")
+        self.last_output = None
+        self.events = Queue()
+        self.stop_requested = Event()
+        self.running = self.closing = False
+        self.fields = []
+        self.status = tk.StringVar(value="조회 대기")
+        self.source = tk.StringVar()
+        self.destination = tk.StringVar()
+        self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        # UI 구성 함수 호출
-        self._build_ui()
-
-
-    # ─────────────────────────────────────────────────────────────────
-    # [메서드] _center_window — 창을 화면 정중앙에 배치
-    # ─────────────────────────────────────────────────────────────────
-    def _center_window(self, w, h):
-        """
-        창을 화면 가운데에 배치하는 함수
-
-        매개변수:
-            w (int): 창 너비 (픽셀)
-            h (int): 창 높이 (픽셀)
-        """
-        # update_idletasks(): 창 크기/위치 계산이 완료될 때까지 강제 업데이트
-        self.update_idletasks()
-
-        sw = self.winfo_screenwidth()   # 모니터 전체 너비
-        sh = self.winfo_screenheight()  # 모니터 전체 높이
-
-        # 창의 좌상단 좌표 계산 (화면 중앙에 창이 오도록)
-        x = (sw - w) // 2  # // 정수 나눗셈
-        y = (sh - h) // 2
-
-        # geometry: "너비x높이+x좌표+y좌표" 형식으로 창 크기/위치 설정
-        self.geometry(f"{w}x{h}+{x}+{y}")
-
-
-    # ─────────────────────────────────────────────────────────────────
-    # [메서드] _build_ui — 전체 UI 구성
-    # ─────────────────────────────────────────────────────────────────
     def _build_ui(self):
-        """
-        GUI의 모든 위젯(버튼, 입력창, 레이블 등)을 생성하고 배치하는 함수
-        앱 시작 시 __init__에서 한 번 호출됨
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure("TEntry", padding=6, fieldbackground="#f9fafb",
+                        bordercolor="#d1d6db", lightcolor="#d1d6db", darkcolor="#d1d6db")
+        style.map("TEntry", bordercolor=[("focus", BLUE)])
+        style.configure("TButton", font=(FONT, 10), background="#e5e8eb",
+                        foreground=MUTED, borderwidth=0, padding=(12, 6))
+        style.configure("Start.TButton", background=BLUE, foreground="white",
+                        font=(FONT, 11, "bold"), padding=(24, 9))
+        style.map("Start.TButton", background=[("disabled", "#d1d6db"), ("active", "#1b64da")])
+        # Keep native ttk button bindings, focus and state-dependent colors.
+        self.button_tiles = []
+        for name, base, surface in [
+            ("File.TButton", "TButton", "white"),
+            ("Footer.TButton", "TButton", BG),
+            ("Start.TButton", "Start.TButton", BG),
+        ]:
+            element = name + ".rounded"
+            states = [(), ("disabled",), ("pressed",), ("active",)]
+            tiles = [_rounded_tile(self, style.lookup(base, "background", state), surface)
+                     for state in states]
+            self.button_tiles.extend(tiles)
+            style.element_create(element, "image", tiles[0],
+                                 *[(state[0], tile) for state, tile in zip(states[1:], tiles[1:])],
+                                 border=9, padding=0, sticky="nsew")
+            style.layout(name, [(element, {"sticky": "nsew", "children": [
+                ("Button.focus", {"sticky": "nsew", "children": [
+                    ("Button.padding", {"sticky": "nsew", "children": [
+                        ("Button.label", {"sticky": "nsew"})
+                    ]})
+                ]})
+            ]})])
+        style.configure("Horizontal.TProgressbar", background=BLUE, troughcolor="#e5e8eb",
+                        borderwidth=0, thickness=6)
 
-        레이아웃 구조:
-            [헤더 - 파란 배너]
-            [body 프레임]
-                [로그인 정보 섹션] - 아이디, 비밀번호
-                [파일 설정 섹션]  - 엑셀 파일 경로, 저장 위치
-                [컬럼명 섹션]     - 차트번호/이름 컬럼명 입력
-                [진행 현황 섹션]  - 진행률 레이블 + 프로그레스바
-                [로그 창]         - 실시간 작업 로그
-            [버튼 영역] - 조회 시작 / 중단
-        """
+        header = tk.Frame(self, bg=BG)
+        header.pack(fill="x", padx=24, pady=(16, 8))
+        tk.Label(header, text="GC Labs", bg=BG, fg="#1b64da",
+                 font=(FONT, 11, "bold")).pack(anchor="w")
+        tk.Label(header, text="검사 결과 조회", bg=BG, fg=INK,
+                 font=(FONT, 22, "bold")).pack(anchor="w")
 
-        # PAD: 여러 곳에 반복 사용하는 여백 설정을 딕셔너리로 저장
-        # **PAD 로 함수 인자에 풀어서 사용 (예: pack(**PAD) = pack(padx=20, pady=6))
-        PAD = {"padx": 16, "pady": 6}
+        login = self._card("녹십자 로그인")
+        self.user = self._field(login, 0, 0, "아이디")
+        self.password = self._field(login, 0, 1, "비밀번호", show="●")
 
-        # ── 헤더 (파란 배너) ──────────────────────────────────────────
-        # tk.Frame: 다른 위젯을 담는 컨테이너 역할의 프레임
-        header = tk.Frame(self, bg="#2a6496", height=56)
-        # pack(fill="x"): 가로 방향으로 꽉 채워서 배치
-        header.pack(fill="x")
+        self.show_pw = tk.BooleanVar()
+        toggle = ttk.Checkbutton(login, text="비밀번호 표시", variable=self.show_pw,
+                                 command=lambda: self.password.configure(show="" if self.show_pw.get() else "●"))
+        toggle.grid(row=0, column=2, sticky="s", padx=(8, 0), pady=4)
+        self.fields.append(toggle)
 
-        tk.Label(
-            header,
-            text="GC Labs 검사결과 자동 조회",
-            font=("맑은 고딕", 14, "bold"),
-            bg="#2a6496",   # 배경색 (헤더와 동일하게)
-            fg="white"      # 글자색
-        ).pack(side="left", padx=20, pady=12)
-        # side="left": 왼쪽 정렬로 배치
+        files = self._card("환자 명단과 저장 위치")
+        for i, (caption, variable, action) in enumerate([
+            ("환자 명단", self.source, self._browse_excel),
+            ("결과 파일", self.destination, self._browse_output),
+        ]):
+            tk.Label(files, text=caption, bg="white", fg=MUTED,
+                     font=(FONT, 10)).grid(row=i, column=0, sticky="w", padx=(0, 8))
+            path = ttk.Entry(files, textvariable=variable, state="readonly", font=(FONT, 10))
+            path.grid(row=i, column=1, sticky="ew", pady=3)
+            button = ttk.Button(files, style="File.TButton", text="파일 선택" if i == 0 else "위치 변경", command=action)
+            button.grid(row=i, column=2, padx=(8, 0))
+            self.fields.append(button)
+        files.columnconfigure(1, weight=1)
+        columns = tk.Frame(files, bg="white")
+        columns.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        self.chart = self._field(columns, 0, 0, "차트번호 열 이름", "차트번호")
+        self.name = self._field(columns, 0, 1, "환자 이름 열 이름", "수신자명")
 
-        # ── 본문 프레임 ───────────────────────────────────────────────
-        # expand=True: 창 크기가 늘어날 때 같이 늘어남
-        body = tk.Frame(self, bg="#f4f6f9")
-        body.pack(fill="both", expand=True, padx=20, pady=10)
+        self.days = self._field(columns, 0, 2, "종료일 (+일)", "4")
 
-        # ══ 로그인 정보 섹션 ══════════════════════════════════════════
-        self._section(body, "녹십자 로그인 정보")  # 섹션 구분선 + 제목
+        footer = tk.Frame(self, bg=BG)
+        footer.pack(side="bottom", fill="x", padx=24, pady=(4, 12))
+        self.open_button = ttk.Button(footer, style="Footer.TButton", text="결과 파일 열기", command=self._open_result, state="disabled")
+        self.open_button.pack(side="left")
+        self.start = ttk.Button(footer, text="조회 시작", style="Start.TButton", command=self._start)
+        self.start.pack(side="right")
+        self.stop = ttk.Button(footer, style="Footer.TButton", text="조회 중단", command=self._stop, state="disabled")
+        self.stop.pack(side="right", padx=8)
 
-        # 아이디 입력 행
-        row_id = tk.Frame(body, bg="#f4f6f9")
-        row_id.pack(fill="x", **PAD)
-        tk.Label(row_id, text="아이디", width=8, anchor="w",
-                 bg="#f4f6f9", font=("맑은 고딕", 10)).pack(side="left")
-        # tk.Entry: 한 줄 텍스트 입력창
-        # width=28: 입력창 가로 크기 (문자 수 단위)
-        self.entry_id = tk.Entry(row_id, width=28, font=("맑은 고딕", 10))
-        self.entry_id.pack(side="left", padx=(4, 0))
+        activity = self._card("진행 현황", expand=True)
+        tk.Label(activity, textvariable=self.status, bg="white", fg=MUTED,
+                 font=(FONT, 10)).pack(anchor="w")
+        self.progress = ttk.Progressbar(activity)
+        self.progress.pack(fill="x", pady=(5, 8))
+        scroll = ttk.Scrollbar(activity)
+        scroll.pack(side="right", fill="y")
+        self.log = tk.Text(activity, height=3, bg="#f9fafb", fg=MUTED, relief="flat",
+                           padx=8, pady=5, font=(FONT, 10), state="disabled", wrap="word",
+                           yscrollcommand=scroll.set)
+        self.log.pack(fill="both", expand=True)
+        scroll.configure(command=self.log.yview)
+        self.user.focus_set()
 
-        # 비밀번호 입력 행
-        row_pw = tk.Frame(body, bg="#f4f6f9")
-        row_pw.pack(fill="x", **PAD)
-        tk.Label(row_pw, text="비밀번호", width=8, anchor="w",
-                 bg="#f4f6f9", font=("맑은 고딕", 10)).pack(side="left")
-        # show="●": 입력한 텍스트를 ● 로 가려서 표시 (비밀번호 마스킹)
-        self.entry_pw = tk.Entry(row_pw, width=28, show="●",
-                                 font=("맑은 고딕", 10))
-        self.entry_pw.pack(side="left", padx=(4, 0))
+    def _card(self, title, expand=False):
+        panel = tk.Frame(self, bg="white", padx=16, pady=9)
+        panel.pack(fill="both" if expand else "x", expand=expand, padx=24, pady=(0, 8))
+        tk.Label(panel, text=title, font=(FONT, 13, "bold"), fg=INK,
+                 bg="white").pack(anchor="w", pady=(0, 4))
+        content = tk.Frame(panel, bg="white")
+        content.pack(fill="both", expand=True)
+        return content
 
-        # ══ 파일 설정 섹션 ════════════════════════════════════════════
-        self._section(body, "검사 명단 파일 설정")
+    def _field(self, parent, row, column, caption, initial="", show=""):
+        box = tk.Frame(parent, bg="white")
+        box.grid(row=row, column=column, sticky="ew", padx=(8 if column else 0, 0))
+        parent.columnconfigure(column, weight=1, uniform="fields")
+        tk.Label(box, text=caption, bg="white", fg=MUTED, font=(FONT, 10)).pack(anchor="w")
+        entry = ttk.Entry(box, font=(FONT, 10), show=show)
+        entry.pack(fill="x")
+        entry.insert(0, initial)
+        self.fields.append(entry)
+        return entry
 
-        # 고객 엑셀 파일 선택 행
-        row_file = tk.Frame(body, bg="#f4f6f9")
-        row_file.pack(fill="x", **PAD)
-        tk.Label(row_file, text="고객 엑셀", width=8, anchor="w",
-                 bg="#f4f6f9", font=("맑은 고딕", 10)).pack(side="left")
-
-        # tk.StringVar: 위젯과 연결된 문자열 변수 (값이 바뀌면 위젯에 자동 반영)
-        self.var_excel = tk.StringVar()
-        # state="readonly": 직접 입력 불가, 찾아보기 버튼으로만 변경 가능
-        tk.Entry(row_file, textvariable=self.var_excel, width=30,
-                 font=("맑은 고딕", 9), state="readonly",
-                 readonlybackground="#e8ecf0").pack(side="left", padx=(4, 6))
-        # command=self._browse_excel: 버튼 클릭 시 _browse_excel 메서드 호출
-        ttk.Button(row_file, text="찾아보기",
-                   command=self._browse_excel).pack(side="left")
-
-        # 결과 저장 위치 선택 행
-        row_out = tk.Frame(body, bg="#f4f6f9")
-        row_out.pack(fill="x", **PAD)
-        tk.Label(row_out, text="저장 위치", width=8, anchor="w",
-                 bg="#f4f6f9", font=("맑은 고딕", 10)).pack(side="left")
-        self.var_output = tk.StringVar()
-        tk.Entry(row_out, textvariable=self.var_output, width=30,
-                 font=("맑은 고딕", 9), state="readonly",
-                 readonlybackground="#e8ecf0").pack(side="left", padx=(4, 6))
-        ttk.Button(row_out, text="찾아보기",
-                   command=self._browse_output).pack(side="left")
-
-        # ══ 컬럼명 설정 섹션 ══════════════════════════════════════════
-        self._section(body, "엑셀 컬럼명 (기본값 : 차트번호 | 수신자명 )")
-
-        row_col = tk.Frame(body, bg="#f4f6f9")
-        row_col.pack(fill="x", **PAD)
-
-        # 차트번호 컬럼명 입력창
-        tk.Label(row_col, text="차트번호 컬럼", width=10, anchor="w",
-                 bg="#f4f6f9", font=("맑은 고딕", 10)).pack(side="left")
-        self.entry_col_id = tk.Entry(row_col, width=14, font=("맑은 고딕", 10))
-        # insert(0, 값): 입력창에 초기값 삽입 (0=맨 앞 위치)
-        self.entry_col_id.insert(0, DEFAULT_COL_ID)
-        self.entry_col_id.pack(side="left", padx=(4, 20))
-
-        # 수신자명 컬럼명 입력창
-        tk.Label(row_col, text="이름 컬럼", width=8, anchor="w",
-                 bg="#f4f6f9", font=("맑은 고딕", 10)).pack(side="left")
-        self.entry_col_name = tk.Entry(row_col, width=14, font=("맑은 고딕", 10))
-        self.entry_col_name.insert(0, DEFAULT_COL_NAME)
-        self.entry_col_name.pack(side="left", padx=(4, 0))
-
-        # ══ 진행 현황 섹션 ════════════════════════════════════════════
-        self._section(body, "진행 현황")
-
-        # 진행 상태 텍스트 레이블
-        self.var_progress_label = tk.StringVar(value="대기 중...")
-        tk.Label(body, textvariable=self.var_progress_label,
-                 bg="#f4f6f9", font=("맑은 고딕", 9), fg="#555").pack(
-            anchor="w", padx=20)
-
-        # 프로그레스바 (진행률 막대)
-        # mode="determinate": 0~100 사이 값으로 채워지는 일반 진행바
-        self.progress = ttk.Progressbar(body, mode="determinate")
-        # fill="x": 창 가로 크기에 맞게 자동으로 늘어남
-        self.progress.pack(fill="x", padx=20, pady=(2, 6))
-
-        # ══ 로그 창 ══════════════════════════════════════════════════
-        # 실시간 작업 로그를 표시하는 어두운 테마 텍스트 창
-        log_frame = tk.Frame(body, bg="#f4f6f9")
-        log_frame.pack(fill="both", expand=True, padx=20, pady=(0, 6))
-
-        # tk.Text: 여러 줄 텍스트를 표시하는 위젯
-        # state="disabled": 사용자가 직접 편집 불가 (코드에서만 수정)
-        self.log_text = tk.Text(
-            log_frame, height=9, state="disabled",
-            font=("Consolas", 9),   # 고정폭 폰트 (로그 정렬용)
-            bg="#1e1e1e",           # 어두운 배경 (VSCode 스타일)
-            fg="#d4d4d4",           # 밝은 글자색
-            relief="flat", bd=0,   # 테두리 없앰
-            wrap="word"            # 단어 단위로 줄바꿈
-        )
-        # 스크롤바 연결
-        scrollbar = ttk.Scrollbar(log_frame, command=self.log_text.yview)
-        self.log_text.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right", fill="y")
-        self.log_text.pack(side="left", fill="both", expand=True)
-
-        # ══ 버튼 영역 ════════════════════════════════════════════════
-        btn_frame = tk.Frame(self, bg="#f4f6f9")
-        btn_frame.pack(fill="x", padx=20, pady=(6, 20))
-
-        # 조회 시작 버튼
-        self.btn_start = tk.Button(
-            btn_frame,
-            text="조회 시작",
-            font=("맑은 고딕", 12, "bold"),
-            bg="#2a6496", fg="white",
-            activebackground="#1e4d6b", activeforeground="white",
-            relief="flat", bd=0, highlightthickness=0, overrelief="flat",
-            padx=24, pady=10,
-            cursor="hand2",
-            command=self._start
-        )
-        self.btn_start.pack(side="left", padx=(0, 10))
-
-        # 중단 버튼 (초기 비활성화)
-        self.btn_stop = tk.Button(
-            btn_frame,
-            text="조회 중단",
-            font=("맑은 고딕", 12),
-            bg="#e74c3c", fg="white",
-            activebackground="#c0392b", activeforeground="white",
-            disabledforeground="#f1a9a0",
-            relief="flat", bd=0, highlightthickness=0, overrelief="flat",
-            padx=24, pady=10,
-            cursor="hand2",
-            state="disabled",
-            command=self._stop
-        )
-        self.btn_stop.pack(side="left")
-
-
-    # ─────────────────────────────────────────────────────────────────
-    # [메서드] _section — 섹션 구분선 + 제목 레이블 생성
-    # ─────────────────────────────────────────────────────────────────
-    def _section(self, parent, text):
-        """
-        UI 섹션을 구분하는 얇은 선과 제목을 추가하는 헬퍼 함수
-
-        매개변수:
-            parent : 위젯을 추가할 부모 프레임
-            text   : 섹션 제목 텍스트
-        """
-        # 구분선 (높이 1px 프레임)
-        tk.Frame(parent, bg="#dde4ed", height=1).pack(
-            fill="x", padx=20, pady=(10, 2))
-        # 섹션 제목
-        tk.Label(parent, text=text, bg="#f4f6f9",
-                 font=("맑은 고딕", 9, "bold"), fg="#2a6496").pack(
-            anchor="w", padx=20)  # anchor="w": 왼쪽 정렬
-
-
-    # ─────────────────────────────────────────────────────────────────
-    # [메서드] _browse_excel — 고객 엑셀 파일 선택 다이얼로그
-    # ─────────────────────────────────────────────────────────────────
     def _browse_excel(self):
-        """
-        파일 탐색기를 열어 고객 엑셀 파일을 선택하는 함수
-        파일 선택 시 저장 위치도 자동으로 설정됨 (같은 폴더, _결과 접미사)
-        """
-        path = filedialog.askopenfilename(
-            title="고객 엑셀 파일 선택",
-            # filetypes: 파일 탐색기에서 보여줄 파일 형식 필터
-            filetypes=[("Excel 파일", "*.xlsx *.xls"), ("모든 파일", "*.*")]
-        )
-        if path:  # 파일을 선택했을 때만 실행 (취소하면 path가 빈 문자열)
-            self.var_excel.set(path)
-
-            # 저장 위치를 자동 설정: 같은 폴더에 "_결과.xlsx" 파일명으로
-            # 예: C:/Users/.../20260509.xlsx → C:/Users/.../20260509_결과.xlsx
-            base = os.path.splitext(path)[0]  # 확장자 제거
-            self.var_output.set(f"{base}_결과.xlsx")
-
-
-    # ─────────────────────────────────────────────────────────────────
-    # [메서드] _browse_output — 결과 저장 위치 선택 다이얼로그
-    # ─────────────────────────────────────────────────────────────────
-    def _browse_output(self):
-        """
-        파일 저장 다이얼로그를 열어 결과 엑셀 저장 경로를 선택하는 함수
-        """
-        path = filedialog.asksaveasfilename(
-            title="결과 저장 위치",
-            defaultextension=".xlsx",  # 확장자 미입력 시 자동으로 .xlsx 추가
-            filetypes=[("Excel 파일", "*.xlsx")]
-        )
+        path = filedialog.askopenfilename(title="날짜별 환자 명단 선택 (YYYYMMDD.xlsx)",
+                                          filetypes=[("Excel 통합 문서", "*.xlsx *.xls")])
         if path:
-            self.var_output.set(path)
+            self.source.set(path)
+            self.destination.set(str(Path(path).with_name(Path(path).stem + "_결과.xlsx")))
 
+    def _browse_output(self):
+        path = filedialog.asksaveasfilename(title="결과 저장 위치", defaultextension=".xlsx",
+                                            filetypes=[("Excel 통합 문서", "*.xlsx")])
+        if path:
+            self.destination.set(path)
 
-    # ─────────────────────────────────────────────────────────────────
-    # [메서드] _log — 로그 창에 메시지 출력
-    # ─────────────────────────────────────────────────────────────────
-    def _log(self, msg: str):
-        """
-        로그 창에 타임스탬프와 함께 메시지를 추가하는 함수
+    def _open_result(self):
+        try:
+            if not self.last_output or not Path(self.last_output).is_file():
+                raise FileNotFoundError("저장한 결과 파일을 찾을 수 없습니다.")
+            if sys.platform == "win32":
+                os.startfile(self.last_output)
+            else:
+                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", self.last_output])
+        except OSError as exc:
+            messagebox.showwarning("결과 파일 열기", str(exc))
 
-        주의: 이 함수는 별도 스레드에서도 호출됨
-              tkinter는 메인 스레드에서만 UI 수정 가능하므로
-              self.after(0, 함수)를 사용해 메인 스레드에 작업을 위임함
-        """
-        def _write():
-            # 로그 창 편집 활성화 (평소엔 disabled 상태)
-            self.log_text.configure(state="normal")
-            # 현재 시간 포맷 (예: 15:23:45)
-            ts = datetime.now().strftime("%H:%M:%S")
-            # 텍스트 창 맨 끝에 새 줄 추가
-            self.log_text.insert("end", f"[{ts}] {msg}\n")
-            # 스크롤을 항상 최신 로그가 보이도록 맨 아래로 이동
-            self.log_text.see("end")
-            # 다시 편집 불가 상태로 변경
-            self.log_text.configure(state="disabled")
-
-        # after(0, 함수): 메인 이벤트 루프에 함수 실행을 예약 (0ms 후 = 즉시)
-        # 스레드에서 직접 UI 수정하면 충돌하므로 이 방식으로 안전하게 처리
-        self.after(0, _write)
-
-
-    # ─────────────────────────────────────────────────────────────────
-    # [메서드] _update_progress — 진행률 바 및 텍스트 업데이트
-    # ─────────────────────────────────────────────────────────────────
-    def _update_progress(self, current, total):
-        """
-        진행률 바와 진행 상태 텍스트를 업데이트하는 함수
-        automation.py의 run_automation()에서 고객 1명 처리 완료 시 호출됨
-
-        매개변수:
-            current (int): 현재까지 처리한 고객 수
-            total   (int): 전체 고객 수
-        """
-        def _update():
-            # 퍼센트 계산 (정수로 변환)
-            pct = int(current / total * 100)
-            # 프로그레스바 값 설정 (0~100)
-            self.progress["value"] = pct
-            self.var_progress_label.set(
-                f"{current} / {total} 명 처리 중... ({pct}%)")
-
-        self.after(0, _update)  # 메인 스레드에서 안전하게 UI 업데이트
-
-
-    # ─────────────────────────────────────────────────────────────────
-    # [메서드] _start — 조회 시작 버튼 클릭 시 실행
-    # ─────────────────────────────────────────────────────────────────
     def _start(self):
-        """
-        조회 시작 버튼 클릭 시 실행되는 함수
-
-        역할:
-          1. 입력값 유효성 검사
-          2. UI 상태 변경 (시작 버튼 비활성화, 중단 버튼 활성화)
-          3. automation.py의 run_automation()을 별도 스레드로 실행
-             (별도 스레드로 실행하지 않으면 조회 중 GUI가 완전히 멈춤)
-        """
-
-        # 입력창에서 값 가져오기
-        # .get(): 입력창의 현재 텍스트 반환
-        # .strip(): 앞뒤 공백 제거
-        uid      = self.entry_id.get().strip()
-        pw       = self.entry_pw.get().strip()
-        excel    = self.var_excel.get().strip()
-        out      = self.var_output.get().strip()
-        col_id   = self.entry_col_id.get().strip()
-        col_name = self.entry_col_name.get().strip()
-
-        # ── 입력값 유효성 검사 ────────────────────────────────────────
-        if not uid or not pw:
-            # messagebox.showwarning: 경고 팝업 표시 후 함수 종료
-            messagebox.showwarning("입력 오류", "아이디와 비밀번호를 입력해주세요.")
-            return  # 여기서 함수 종료 (이후 코드 실행 안 함)
-
-        if not excel or not os.path.exists(excel):
-            # os.path.exists: 파일이 실제로 존재하는지 확인
-            messagebox.showwarning("입력 오류", "고객 엑셀 파일을 선택해주세요.")
+        user, password = self.user.get().strip(), self.password.get()
+        source, dest = self.source.get(), self.destination.get()
+        chart, name = self.chart.get().strip(), self.name.get().strip()
+        try:
+            offset = int(self.days.get())
+            if offset < 0:
+                raise ValueError
+        except ValueError:
+            return messagebox.showwarning("조회 기간", "종료일에 더할 일수를 0 이상의 정수로 입력해 주세요.")
+        if not user or not password:
+            return messagebox.showwarning("로그인 정보", "아이디와 비밀번호를 입력해 주세요.")
+        if not source or not Path(source).is_file() or not dest:
+            return messagebox.showwarning("파일 선택", "환자 명단과 결과 저장 위치를 선택해 주세요.")
+        if Path(dest).exists() and Path(source).samefile(dest):
+            return messagebox.showwarning("저장 위치", "환자 명단과 다른 파일을 선택해 주세요.")
+        if not chart or not name or chart == name:
+            return messagebox.showwarning("열 이름", "명단의 차트번호 열과 이름 열을 확인해 주세요.")
+        if Path(dest).exists() and not messagebox.askyesno("결과 파일 교체",
+                f"{Path(dest).name} 파일을 이번 조회 결과로 덮어쓸까요?"):
             return
 
-        if not out:
-            messagebox.showwarning("입력 오류", "저장 위치를 선택해주세요.")
-            return
-
-        # ── UI 상태 변경 ──────────────────────────────────────────────
-        self._stop_flag = False   # 중단 플래그 초기화
-        self._running   = True    # 실행 중 상태로 변경
-
-        # 조회 중 다시 시작 버튼 못 누르게 비활성화
-        self.btn_start.configure(state="disabled")
-        # 중단 버튼 활성화
-        self.btn_stop.configure(state="normal")
-        # 프로그레스바 초기화
+        self.open_button.state(["disabled"])
+        self.last_output = None
+        self.stop_requested.clear()
+        self.running = True
+        for widget in [self.start, *self.fields]:
+            widget.state(["disabled"])
+        self.stop.state(["!disabled"])
         self.progress["value"] = 0
-        self.var_progress_label.set("시작 중...")
+        self.status.set("조회 준비 중")
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.configure(state="disabled")
 
-        # ── 별도 스레드에서 자동화 실행 ──────────────────────────────
-        def _run():
-            """
-            별도 스레드에서 실행되는 내부 함수
-            run_automation() 호출 및 완료/오류 처리
-            """
+        def run():
             try:
-                # 핵심: automation.py의 전체 자동화 실행
-                run_automation(
-                    user_id=uid,
-                    password=pw,
-                    excel_path=excel,
-                    col_id=col_id,
-                    col_name=col_name,
-                    output_path=out,
-                    log_fn=self._log,                        # 로그 출력 함수 전달
-                    progress_fn=self._update_progress,       # 진행률 업데이트 함수 전달
-                    stop_flag=lambda: self._stop_flag,       # 중단 여부 확인 함수 전달
-                    # lambda: self._stop_flag → 호출할 때마다 현재 _stop_flag 값 반환
-                )
+                from automation import run_automation
+                saved = run_automation(user, password, source, chart, name, dest,
+                               log_fn=lambda msg: self.events.put(("log", msg)),
+                               progress_fn=lambda done, total: self.events.put(("progress", (done, total))),
+                               stop_flag=self.stop_requested.is_set, days_offset=offset)
+            except Exception as exc:
+                self.events.put(("error", str(exc)))
+            else:
+                self.events.put(("saved", saved))
 
-                # 중단 없이 정상 완료된 경우
-                if not self._stop_flag:
-                    # after()로 메인 스레드에서 UI 업데이트
-                    self.after(0, lambda: self.var_progress_label.set("✅ 완료!"))
-                    self.after(0, lambda: messagebox.showinfo(
-                        "완료", f"조회가 완료되었습니다!\n\n저장 위치:\n{out}"
-                    ))
+        Thread(target=run, daemon=True).start()
+        self.after(40, self._poll)
 
-            except Exception as e:
-                # 예상치 못한 오류 발생 시 로그에 출력하고 오류 팝업 표시
-                self._log(f"오류 발생: {e}")
-                self.after(0, lambda: messagebox.showerror(
-                    "오류 발생", f"오류가 발생했습니다:\n\n{e}"
-                ))
+    def _poll(self):
+        while True:
+            try:
+                event, value = self.events.get_nowait()
+            except Empty:
+                self.after(80, self._poll)
+                return
+            if event == "log":
+                self._write_log(value)
+            elif event == "progress":
+                done, total = value
+                self.progress["value"] = 100 * done / total
+                if not self.stop_requested.is_set():
+                    self.status.set(f"{done} / {total}명 처리")
+            else:
+                self.running = False
+                for widget in [self.start, *self.fields]:
+                    widget.state(["!disabled"])
+                self.stop.state(["disabled"])
+                if event == "error":
+                    self.status.set("작업 오류")
+                    self._write_log(value)
+                    messagebox.showerror("작업 오류", value)
+                elif value is None:
+                    self.status.set("조회 전 중단 · 저장한 파일 없음")
+                else:
+                    self.last_output = value
+                    self.open_button.state(["!disabled"])
+                    self.status.set("처리한 명단 저장 완료" if self.stop_requested.is_set() else "결과 파일 저장 완료")
+                    self._write_log(f"저장 위치  {value}")
+                if self.closing:
+                    self.destroy()
+                return
 
-            finally:
-                # 정상/오류/중단 어떤 경우에도 버튼 상태 복구
-                self._running = False
-                self.after(0, lambda: self.btn_start.configure(state="normal"))
-                self.after(0, lambda: self.btn_stop.configure(state="disabled"))
+    def _write_log(self, message):
+        self.log.configure(state="normal")
+        self.log.insert("end", f"{datetime.now():%H:%M:%S}  {message}\n")
+        self.log.see("end")
+        self.log.configure(state="disabled")
 
-        # threading.Thread: 새로운 스레드(실행 흐름) 생성
-        # target=_run: 스레드에서 실행할 함수
-        # daemon=True: 메인 창이 닫히면 이 스레드도 자동 종료
-        threading.Thread(target=_run, daemon=True).start()
-
-
-    # ─────────────────────────────────────────────────────────────────
-    # [메서드] _stop — 중단 버튼 클릭 시 실행
-    # ─────────────────────────────────────────────────────────────────
     def _stop(self):
-        """
-        중단 버튼 클릭 시 실행되는 함수
-        즉시 멈추지 않고 현재 처리 중인 고객이 완료된 후 멈춤
-        (_stop_flag를 True로 설정 → run_automation()의 루프에서 감지)
-        """
-        if self._running:
-            self._stop_flag = True  # 중단 플래그 설정
-            self._log("중단 요청... 현재 고객 완료 후 멈춥니다.")
-            self.btn_stop.configure(state="disabled")  # 중단 버튼 다시 비활성화
+        self.stop_requested.set()
+        self.stop.state(["disabled"])
+        self.status.set("중단 요청 · 현재 작업 마무리 중")
 
-
-    # ─────────────────────────────────────────────────────────────────
-    # [메서드] _on_close — 창 닫기(X 버튼) 처리
-    # ─────────────────────────────────────────────────────────────────
     def _on_close(self):
-        """
-        창의 X 버튼을 클릭할 때 실행되는 함수
-        조회 중에 창을 닫으면 중단 플래그를 설정하고 종료
-        (중단 플래그 없이 그냥 닫으면 브라우저가 백그라운드에 남을 수 있음)
-        """
-        if self._running:
-            self._stop_flag = True  # 실행 중이면 중단 신호 보내기
-        self.destroy()  # 창 완전히 닫기
+        if self.running:
+            self.closing = True
+            self._stop()
+        else:
+            self.destroy()
 
 
-# ══════════════════════════════════════════════════════════════════════════
-# 프로그램 진입점
-# - if __name__ == "__main__": 이 파일을 직접 실행할 때만 아래 코드 실행
-#   (다른 파일에서 import할 때는 실행되지 않음)
-# ══════════════════════════════════════════════════════════════════════════
 if __name__ == "__main__":
-    app = App()    # App 클래스 인스턴스 생성 (창 표시)
-    app.mainloop() # tkinter 이벤트 루프 시작 (창이 닫힐 때까지 실행 유지)
+    App().mainloop()
