@@ -212,24 +212,28 @@ def read_input_excel(path: str, col_id: str, col_name: str):
     search_date = datetime.strptime(dates[0], "%Y%m%d").date().isoformat()
     if not col_id or not col_name or col_id == col_name:
         raise ValueError("차트번호 열과 환자 이름 열을 확인해 주세요.")
-    df = pd.read_excel(path, dtype=str, keep_default_na=False)
+    # 제목 없는 명단의 첫 환자가 헤더로 소비되지 않도록 모든 행을 먼저 읽는다.
+    df = pd.read_excel(path, header=None, dtype=str, keep_default_na=False)
+    df = df.loc[~df.apply(lambda col: col.str.strip().eq("")).all(axis=1)]
+    if df.empty or len(df.columns) < 2:
+        raise ValueError("엑셀 A열에 차트번호, B열에 환자 이름을 입력해 주세요.")
 
-    if col_id not in df.columns:
-        raise ValueError(
-            f"엑셀에서 '{col_id}' 컬럼을 찾을 수 없습니다.\n"
-            f"실제 컬럼명: {list(df.columns)}"
-        )
-    if col_name not in df.columns:
-        raise ValueError(
-            f"엑셀에서 '{col_name}' 컬럼을 찾을 수 없습니다.\n"
-            f"실제 컬럼명: {list(df.columns)}"
-        )
-
-    df = df.loc[~df.apply(lambda col: col.str.strip().eq("")).all(axis=1)].copy()
+    first = df.iloc[0].str.strip().tolist()
+    if re.fullmatch(r"[0-9]+(?:\.0)?", first[0]):
+        df = df.iloc[:, :2].copy()
+    else:
+        chart_headers = {col_id, "차트번호", "등록번호"}
+        name_headers = {col_name, "수신자명", "수진자명", "환자명", "이름", "성명"}
+        charts = [i for i, label in enumerate(first) if label in chart_headers]
+        names = [i for i, label in enumerate(first) if label in name_headers]
+        if len(charts) != 1 or len(names) != 1 or charts == names:
+            raise ValueError("엑셀 첫 행을 확인해 주세요. 제목 없이 A열에 차트번호, B열에 이름을 입력할 수 있습니다.")
+        df = df.iloc[1:, [charts[0], names[0]]].copy()
+    df.columns = [col_id, col_name]
     ids = df[col_id].str.strip().str.replace(r"\.0$", "", regex=True)
     invalid = df.index[~ids.str.fullmatch(r"[0-9]+")]
     if len(invalid):
-        rows = ", ".join(str(i + 2) for i in invalid)
+        rows = ", ".join(str(i + 1) for i in invalid)
         raise ValueError(f"차트번호가 비어 있거나 숫자가 아닌 엑셀 행: {rows}")
     df[col_id] = ids.str.zfill(5)
     df[col_name] = df[col_name].str.strip()

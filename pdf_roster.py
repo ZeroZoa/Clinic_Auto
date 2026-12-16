@@ -16,7 +16,7 @@ ID_MARKER = re.compile(r"(?<![0-9])[0-9]{6}\s*[-–]\s*[0-9*]")
 
 
 def parse_pages(pages):
-    """각 페이지의 제목 날짜와 행 번호를 검증하고 차트번호와 이름만 반환한다."""
+    """첫 페이지 검사일로 명단을 합치고 페이지별 환자 순번을 검증한다."""
     patients = []
     day = None
     for page_number, text in enumerate(pages, 1):
@@ -26,18 +26,23 @@ def parse_pages(pages):
         # 공백이 가변적인 제목·열 이름과 달리 명단의 숫자 사이 공백은 보존한다.
         compact = re.sub(r"\s+", "", text)
         header = HEADER.search(compact)
-        if not header:
+        if page_number == 1 and not header:
             raise ValueError(f"{location}에서 검사 완료 환자 명단의 열 제목을 찾지 못했습니다.")
-        dates = re.findall(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", compact[:header.start()])
-        if len(dates) != 1:
-            raise ValueError(f"{location} 제목 아래의 검사일을 확인해 주세요.")
-        current = date.fromisoformat(dates[0])
-        if day is not None and day != current:
-            raise ValueError("검사일이 다른 페이지가 섞여 있습니다. 날짜별로 PDF를 선택해 주세요.")
-        day = current
 
-        # '수납1', '수납완료2'처럼 줄 경계가 사라진 경우도 행 번호로 구분한다.
-        body = re.split(r"구\s*분\s*수\s*납", text, maxsplit=1)[1]
+        # 이어지는 페이지는 날짜나 열 제목 없이 환자 행으로 시작할 수 있다.
+        # 하단 출력 시각을 검사일로 잘못 읽지 않도록 머리글에서만 날짜를 찾는다.
+        body = text
+        if header:
+            dates = re.findall(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", compact[:header.start()])
+            if len(dates) > 1 or (page_number == 1 and not dates):
+                raise ValueError(f"{location} 제목 아래의 검사일을 확인해 주세요.")
+            if dates:
+                current = date.fromisoformat(dates[0])
+                if day is not None and day != current:
+                    raise ValueError(f"{location}의 검사일이 첫 페이지와 다릅니다.")
+                day = current
+            body = re.split(r"구\s*분\s*수\s*납", text, maxsplit=1)[1]
+
         rows = list(ROW.finditer(body))
         if not rows or len(rows) != len(ID_MARKER.findall(body)):
             raise ValueError(f"{location}의 차트번호와 수진자명을 모두 구분할 수 없습니다.")

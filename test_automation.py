@@ -33,6 +33,24 @@ class AutomationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_pages(pages)
 
+    def test_pdf_continuations_use_first_date(self):
+        columns = "차트번호 수진자명 주민등록번호 진료실 구분 수납"
+        first = "검사 완료 환자 List\n2026-12-19\n" + columns
+        first += "".join(f"\n{i} {10000+i} 예시명 111111-3****** 진료실 외래 수납완료"
+                         for i in range(1, 41))
+        footer = "\n2 2026-12-21 09:30:00"
+        for prefix in ("", columns):
+            for start in (1, 41):
+                with self.subTest(prefix=prefix, start=start):
+                    second = prefix + f"{start} 20001 가상명 111111-4****** 진료실 외래 수납완료"
+                    day, people = parse_pages([first, second + footer])
+                    self.assertEqual(day, "2026-12-19")
+                    self.assertEqual(len(people), 41)
+                    self.assertEqual(people[-1], ("20001", "가상명"))
+        for invalid in (footer, "42 20001 가상명 111111-4******", "41 가상명 111111-4******"):
+            with self.assertRaisesRegex(ValueError, "2쪽"):
+                parse_pages([first, invalid])
+
     def test_identity_and_dates(self):
         for chart, date in [("00456", "2026-12-31"), ("00123", "2027-01-05")]:
             with self.assertRaises(ValueError):
@@ -238,6 +256,21 @@ class AutomationTests(unittest.TestCase):
         self.assertNotIn("조회상태", row)
         self.assertNotIn("_오류", row)
         self.assertNotIn("Glucose(S)", row["검사결과"])
+
+    def test_excel_optional_headers(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "20261216.xlsx"
+            def read(rows):
+                app.pd.DataFrame(rows).to_excel(path, index=False, header=False)
+                return app.read_input_excel(path, "차트번호", "수신자명")[1].values.tolist()
+
+            patients = [["12322", "가상인"], ["00234", "예시명"]]
+            self.assertEqual(read(patients), patients)
+            self.assertEqual(read([[123, "가상인"]]), [["00123", "가상인"]])
+            self.assertEqual(read([["차트번호", "수신자명"], *patients]), patients)
+            self.assertEqual(read([["수진자명", "등록번호"], ["예시명", "00234"]]), patients[1:])
+            with self.assertRaisesRegex(ValueError, "행: 3"):
+                read([patients[0], ["", ""], ["", "예시명"]])
 
     def test_workbook_and_stop(self):
         with TemporaryDirectory() as folder:

@@ -122,12 +122,12 @@ class App(tk.Tk):
             button.grid(row=i, column=2, padx=(8, 0))
             self.fields.append(button)
         files.columnconfigure(1, weight=1)
-        columns = tk.Frame(files, bg="white")
-        columns.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
-        self.chart = self._field(columns, 0, 0, "차트번호 열 이름", "차트번호")
-        self.name = self._field(columns, 0, 1, "환자 이름 열 이름", "수신자명")
-
-        self.days = self._field(columns, 0, 2, "종료일 (+일)", "4")
+        tk.Label(files, text="종료일 (+일)", bg="white", fg=MUTED,
+                 font=(FONT, 10)).grid(row=2, column=0, sticky="w", pady=(6, 0))
+        self.days = ttk.Entry(files, width=6, font=(FONT, 10))
+        self.days.insert(0, "4")
+        self.days.grid(row=2, column=1, sticky="w", pady=(6, 0))
+        self.fields.append(self.days)
 
         footer = tk.Frame(self, bg=BG)
         footer.pack(side="bottom", fill="x", padx=24, pady=(4, 12))
@@ -177,13 +177,7 @@ class App(tk.Tk):
                                           filetypes=[("환자 명단", "*.pdf *.xlsx *.xls")])
         if path:
             self.source.set(path)
-            self._update_column_fields()
             self.destination.set(str(Path(path).with_name(Path(path).stem + "_결과.xlsx")))
-
-    def _update_column_fields(self):
-        is_pdf = Path(self.source.get()).suffix.lower() == ".pdf"
-        for field in (self.chart, self.name):
-            field.state(["disabled" if is_pdf else "!disabled"])
 
     def _browse_output(self):
         path = filedialog.asksaveasfilename(title="결과 저장 위치", defaultextension=".xlsx",
@@ -205,7 +199,6 @@ class App(tk.Tk):
     def _start(self):
         user, password = self.user.get().strip(), self.password.get()
         source, dest = self.source.get(), self.destination.get()
-        chart, name = self.chart.get().strip(), self.name.get().strip()
         try:
             offset = int(self.days.get())
             if offset < 0:
@@ -218,8 +211,6 @@ class App(tk.Tk):
             return messagebox.showwarning("파일 선택", "환자 명단과 결과 저장 위치를 선택해 주세요.")
         if Path(dest).exists() and Path(source).samefile(dest):
             return messagebox.showwarning("저장 위치", "환자 명단과 다른 파일을 선택해 주세요.")
-        if Path(source).suffix.lower() != ".pdf" and (not chart or not name or chart == name):
-            return messagebox.showwarning("열 이름", "명단의 차트번호 열과 이름 열을 확인해 주세요.")
         if Path(dest).exists() and not messagebox.askyesno("결과 파일 교체",
                 f"{Path(dest).name} 파일을 이번 조회 결과로 덮어쓸까요?"):
             return
@@ -240,7 +231,7 @@ class App(tk.Tk):
         def run():
             try:
                 from automation import run_automation
-                saved = run_automation(user, password, source, chart, name, dest,
+                saved = run_automation(user, password, source, "차트번호", "수신자명", dest,
                                log_fn=lambda msg: self.events.put(("log", msg)),
                                progress_fn=lambda done, total: self.events.put(("progress", (done, total))),
                                stop_flag=self.stop_requested.is_set, days_offset=offset)
@@ -270,7 +261,6 @@ class App(tk.Tk):
                 self.running = False
                 for widget in [self.start, *self.fields]:
                     widget.state(["!disabled"])
-                self._update_column_fields()
                 self.stop.state(["disabled"])
                 if event == "error":
                     self.status.set("작업 오류")
