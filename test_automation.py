@@ -144,6 +144,7 @@ class AutomationTests(unittest.TestCase):
             "BUN": (["21", "22"], ["20.9"]),
             "Creatinine": (["1.20", "1.21"], ["1.19"]),
             "Glucose(S)": (["100", "101"], ["99"]),
+            "RBC(B)": (["4.09", "4.10", "5.60", "5.61"], ["4.11", "5.59"]),
             "WBC(B)": (["3.99", "4.00", "10.00", "10.01"], ["4.01", "9.99"]),
             "Hb": (["12.9", "13.0", "18.0", "18.1"], ["13.1", "17.9"]),
         }
@@ -156,6 +157,10 @@ class AutomationTests(unittest.TestCase):
                     self.assertEqual("Hct : 42" in lines, name == "Hb" and value in shown)
 
     def test_threshold_qualifiers_and_units(self):
+        self.assertIn("DHEA-S [ECLIA] : X", app.flatten_patient([])["검사결과"].splitlines())
+        for unit in ("10^6/μL", "10⁶/µL"):
+            self.assertTrue(app._at_limit("RBC(B)", "4.10", unit))
+        self.assertIsNone(app._at_limit("RBC(B)", "4.10", "10³/μL"))
         self.assertTrue(app._at_limit("Platelet", "150 10³/μL"))
         self.assertTrue(app._at_limit("TSH", "<0.27", "µIU/mL"))
         self.assertFalse(app._at_limit("BUN", "<21"))
@@ -180,7 +185,7 @@ class AutomationTests(unittest.TestCase):
                   ("Somatomedin-C(IGF-1)", "100"), ("25-(OH) Vitamin D", "22"),
                   ("HbA1c", "IFCC: 32<br><span>NGSP:</span><b>5.1</b>% eAG: 100(Estimated Average Glucose)"),
                   ("hct", "39"), ("Hb", "13.0"), ("Glucose (RU)", "Trace"), ("Glucose(S)", "90"),
-                  ("WBC(B)", "5"), ("WBC(RU)", "1+"), ("DHEA-S [ECLIA]", "77")]
+                  ("RBC(B)", "5.60"), ("WBC(B)", "5"), ("WBC(RU)", "1+"), ("DHEA-S [ECLIA]", "77")]
         html = "".join(f'<tr class="rowColor2"><td></td><td>{k} 【AB】</td><td>{v}</td></tr>' for k,v in values)
         records = [({"의뢰일": "2026-12-15", "의뢰번호": "A"}, app.parse_result_table(html))]
         app._format_patient_orders(records, set())
@@ -189,8 +194,8 @@ class AutomationTests(unittest.TestCase):
             app._save_results(dest, [("00123", "테스트", records[0][0])])
             wb = load_workbook(dest)
             self.assertEqual(wb.active["C2"].value.splitlines(), [
-                "FSH : 4", "LH : 3", "E2 : 65", "Testosterone : 1.7", "IGF-1 : 100",
-                "HbA1c : 5.1", "25-(OH) Vitamin D : 22", "Hb : 13.0", "Hct : 39",
+                "FSH : 4", "LH : 3", "E2 : 65", "Testosterone : 1.7", "DHEA-S [ECLIA] : 77", "IGF-1 : 100",
+                "HbA1c : 5.1", "25-(OH) Vitamin D : 22", "RBC(B) : 5.60", "Hb : 13.0", "Hct : 39",
                 "Glucose(RU) : Trace", "WBC(RU) : 1+",
             ])
             wb.close()
