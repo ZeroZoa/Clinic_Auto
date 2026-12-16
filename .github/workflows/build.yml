@@ -23,7 +23,7 @@ jobs:
 
       - name: EXE 빌드
         run: |
-          pyinstaller --onefile --windowed --icon assets/robot.ico --add-data "assets/robot.png:assets" --name "GCLabs자동조회" --hidden-import selenium.webdriver.chrome.webdriver --hidden-import selenium.webdriver.common.service --hidden-import selenium.webdriver.chrome.service --hidden-import selenium.webdriver.support.ui --hidden-import selenium.webdriver.support.expected_conditions --hidden-import webdriver_manager.chrome --hidden-import webdriver_manager.core.driver_cache --hidden-import bs4 --hidden-import xlrd --collect-all selenium --collect-all webdriver_manager main.py
+          pyinstaller --onefile --windowed --icon assets/robot.ico --add-data "assets/robot.png:assets" --name "GCLabs자동조회" --hidden-import selenium.webdriver.chrome.webdriver --hidden-import selenium.webdriver.common.service --hidden-import selenium.webdriver.chrome.service --hidden-import selenium.webdriver.support.ui --hidden-import selenium.webdriver.support.expected_conditions --hidden-import webdriver_manager.chrome --hidden-import webdriver_manager.core.driver_cache --hidden-import bs4 --hidden-import xlrd --collect-data pdfminer --collect-all pypdfium2_raw --collect-all selenium --collect-all webdriver_manager main.py
 
       - name: Microsoft Defender 검사 및 EXE 해시 기록
         shell: pwsh

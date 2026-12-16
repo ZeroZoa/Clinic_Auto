@@ -111,7 +111,7 @@ class App(tk.Tk):
 
         files = self._card("환자 명단과 저장 위치")
         for i, (caption, variable, action) in enumerate([
-            ("환자 명단", self.source, self._browse_excel),
+            ("환자 명단", self.source, self._browse_roster),
             ("결과 파일", self.destination, self._browse_output),
         ]):
             tk.Label(files, text=caption, bg="white", fg=MUTED,
@@ -172,12 +172,18 @@ class App(tk.Tk):
         self.fields.append(entry)
         return entry
 
-    def _browse_excel(self):
-        path = filedialog.askopenfilename(title="날짜별 환자 명단 선택 (YYYYMMDD.xlsx)",
-                                          filetypes=[("Excel 통합 문서", "*.xlsx *.xls")])
+    def _browse_roster(self):
+        path = filedialog.askopenfilename(title="환자 명단 선택 (PDF 또는 Excel)",
+                                          filetypes=[("환자 명단", "*.pdf *.xlsx *.xls")])
         if path:
             self.source.set(path)
+            self._update_column_fields()
             self.destination.set(str(Path(path).with_name(Path(path).stem + "_결과.xlsx")))
+
+    def _update_column_fields(self):
+        is_pdf = Path(self.source.get()).suffix.lower() == ".pdf"
+        for field in (self.chart, self.name):
+            field.state(["disabled" if is_pdf else "!disabled"])
 
     def _browse_output(self):
         path = filedialog.asksaveasfilename(title="결과 저장 위치", defaultextension=".xlsx",
@@ -212,7 +218,7 @@ class App(tk.Tk):
             return messagebox.showwarning("파일 선택", "환자 명단과 결과 저장 위치를 선택해 주세요.")
         if Path(dest).exists() and Path(source).samefile(dest):
             return messagebox.showwarning("저장 위치", "환자 명단과 다른 파일을 선택해 주세요.")
-        if not chart or not name or chart == name:
+        if Path(source).suffix.lower() != ".pdf" and (not chart or not name or chart == name):
             return messagebox.showwarning("열 이름", "명단의 차트번호 열과 이름 열을 확인해 주세요.")
         if Path(dest).exists() and not messagebox.askyesno("결과 파일 교체",
                 f"{Path(dest).name} 파일을 이번 조회 결과로 덮어쓸까요?"):
@@ -264,6 +270,7 @@ class App(tk.Tk):
                 self.running = False
                 for widget in [self.start, *self.fields]:
                     widget.state(["!disabled"])
+                self._update_column_fields()
                 self.stop.state(["disabled"])
                 if event == "error":
                     self.status.set("작업 오류")

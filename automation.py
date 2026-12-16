@@ -4,11 +4,11 @@ automation.py
 GC Labs 검사결과 자동 조회 - 핵심 로직 파일
 
 이 파일이 하는 일:
-  1. 엑셀 파일(yyyymmdd.xlsx)의 파일명에서 날짜를 읽고, 고객 목록(차트번호/수신자명)을 읽는다
+  1. 엑셀 파일명 또는 PDF 제목에서 날짜를 읽고 차트번호와 이름을 가져온다
   2. Chrome 브라우저를 자동으로 열어 GC Labs 사이트에 로그인한다
   3. 각 고객의 차트번호와 날짜로 검사결과를 조회한다
      - 날짜: 파일명 날짜(시작일) ~ 파일명 날짜 + N일(종료일, 기본 +4일)
-     - 차트번호: 엑셀의 차트번호 컬럼값
+     - 차트번호: 명단의 차트번호
   4. 기본 혈액검사 8종과 간호팀의 표시 조건에 해당하는 혈액·소변 결과를 정리한다
   5. 추출한 결과를 보기 좋게 서식 적용된 엑셀 파일로 저장한다 (없는 항목은 X 표시)
 
@@ -293,7 +293,7 @@ def parse_result_table(html: str, unit_index=None) -> list[dict]:
 # ══════════════════════════════════════════════════════════════════════════
 # [함수 5] search_patient — 단일 고객 검사결과 조회
 # ══════════════════════════════════════════════════════════════════════════
-RESULT_COLUMNS = ("차트번호", "수신자명", "결과")
+RESULT_COLUMNS = ("차트번호", "이름", "혈액검사결과")
 
 
 def _grid_state(driver, selector):
@@ -674,13 +674,19 @@ def run_automation(
     """
     log_fn("GC Labs 검사결과 자동 조회를 시작합니다.")
 
-    # [1/4] 엑셀 읽기
-    log_fn("[1/4] 엑셀 파일 읽는 중...")
+    # [1/4] 명단 읽기
+    log_fn("[1/4] 환자 명단 읽는 중...")
     if not isinstance(days_offset, int) or days_offset < 0:
         raise ValueError("조회 기간은 0 이상의 정수여야 합니다.")
     if Path(output_path).exists() and Path(excel_path).samefile(output_path):
         raise ValueError("환자 명단과 다른 결과 파일을 선택해 주세요.")
-    search_date, df_customers = read_input_excel(excel_path, col_id, col_name)
+    if Path(excel_path).suffix.lower() == ".pdf":
+        from pdf_roster import read_pdf_roster
+        search_date, patients = read_pdf_roster(excel_path)
+        col_id, col_name = "차트번호", "수진자명"
+        df_customers = pd.DataFrame(patients, columns=[col_id, col_name])
+    else:
+        search_date, df_customers = read_input_excel(excel_path, col_id, col_name)
     total = len(df_customers)
 
     if total == 0:
@@ -715,7 +721,7 @@ def run_automation(
             try:
                 # Each patient starts with a fresh document and detail panel.
                 driver.get(URL_MAIN)
-                records = search_patient(driver, search_date, end_date, pid, log_fn)
+                records = search_patient(driver, search_date, end_date, pid.zfill(5), log_fn)
                 if not records:
                     records = [{"조회상태": "의뢰 없음"}]
             except (ValueError, WebDriverException) as exc:

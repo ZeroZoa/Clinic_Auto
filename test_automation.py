@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from openpyxl import load_workbook
 import automation as app
+from pdf_roster import parse_pages
 
 
 def table(chart="00123", date="2026-12-31"):
@@ -15,6 +16,23 @@ def table(chart="00123", date="2026-12-31"):
 
 
 class AutomationTests(unittest.TestCase):
+    def test_pdf_roster_joined_rows(self):
+        header = "검사 완료 환자 List\n2026-12-16\n차트번호 수진자명 주민등록번호 진료실 구분 수납"
+        names = ["이미지", "이마지", "이마저", "아미지", "이마자"]
+        charts = ["11111", "22222", "33333", "44444", "5555"]
+        rows = [f"{i} {chart} {name} 111111-3****** 진료실 외래 수납완료"
+                for i, (chart, name) in enumerate(zip(charts, names), 1)]
+        page = header + "".join(rows) + "\n1 2026-12-17 16:32:40"
+        day, patients = parse_pages([page])
+        self.assertEqual(day, "2026-12-16")
+        self.assertEqual(patients, list(zip(charts, names)))
+        second = header + "\n6 123 예시명 111111-4****** 진료실 외래"
+        self.assertEqual(parse_pages([page, second])[1][-1], ("123", "예시명"))
+        for pages in [[""], [page.replace("22222", "")], [page.replace(rows[1], "")],
+                      [page, second.replace("12-16", "12-17")], [page.replace("2026-12-16", "")]]:
+            with self.assertRaises(ValueError):
+                parse_pages(pages)
+
     def test_identity_and_dates(self):
         for chart, date in [("00456", "2026-12-31"), ("00123", "2027-01-05")]:
             with self.assertRaises(ValueError):
@@ -242,7 +260,7 @@ class AutomationTests(unittest.TestCase):
                 values = list(workbook.active.values)
                 workbook.close()
                 self.assertEqual(values, [
-                    ("차트번호", "수신자명", "결과"),
+                    ("차트번호", "이름", "혈액검사결과"),
                     ("00123", "테스트", "의뢰 없음"),
                     ("00456", "샘플", "확인 필요 · 환자 불일치"),
                 ])
