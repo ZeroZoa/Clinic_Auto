@@ -16,6 +16,27 @@ def table(chart="00123", date="2026-12-31"):
 
 
 class AutomationTests(unittest.TestCase):
+    def test_pdf_skips_room_c_before_lookup(self):
+        columns = "차트번호 수진자명 주민등록번호 진료실 구분 수납"
+        first = "검사 완료 환자 List\n2026-12-16\n" + columns
+        first += "1 11111 가상인 111111-3****** 진료실C 외래 수납완료"
+        first += "2 22222 예시명 111111-4****** 진료실 외래 수납완료"
+        second = columns + "3 33333 가상인 111111-3****** 진료실 C 외래"
+        second += " 수납완료4 44444 예시명 111111-4****** 진료실 외래"
+        day, patients = parse_pages([first, second])
+        self.assertEqual(patients, [("22222", "예시명"), ("44444", "예시명")])
+        with self.assertRaisesRegex(ValueError, "조회할 대상이 없습니다"):
+            parse_pages([first.replace("진료실 외래", "진료실C 외래")])
+        with TemporaryDirectory() as folder, patch("pdf_roster.read_pdf_roster", return_value=(day, patients)), \
+                patch.object(app, "setup_driver"), patch.object(app, "login"), \
+                patch.object(app, "search_patient", return_value=[]) as lookup:
+            dest = Path(folder) / "결과.xlsx"
+            app.run_automation("id", "pw", "명단.pdf", "", "", dest, log_fn=lambda msg: None)
+            self.assertEqual([call.args[3] for call in lookup.call_args_list], ["22222", "44444"])
+            workbook = load_workbook(dest)
+            self.assertEqual([row[0] for row in workbook.active.values], ["차트번호", "22222", "44444"])
+            workbook.close()
+
     def test_pdf_roster_joined_rows(self):
         header = "검사 완료 환자 List\n2026-12-16\n차트번호 수진자명 주민등록번호 진료실 구분 수납"
         names = ["이미지", "이마지", "이마저", "아미지", "이마자"]

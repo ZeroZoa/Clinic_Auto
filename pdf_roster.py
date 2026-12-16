@@ -10,7 +10,7 @@ from pdfplumber.utils.exceptions import PdfminerException
 HEADER = re.compile(r"차트번호수[진신]자명주민등록번호진료실구분수납")
 ROW = re.compile(
     r"(?<![0-9])([0-9]+)\s+([0-9]+)\s+([가-힣A-Za-z·.' -]+?)\s*"
-    r"(?=[0-9]{6}\s*[-–]\s*[0-9*])"
+    r"[0-9]{6}\s*[-–]\s*[0-9*]{1,7}\s*진료실(?P<room_c>\s*[Cc])?(?=\s|외래|$)"
 )
 ID_MARKER = re.compile(r"(?<![0-9])[0-9]{6}\s*[-–]\s*[0-9*]")
 
@@ -18,6 +18,7 @@ ID_MARKER = re.compile(r"(?<![0-9])[0-9]{6}\s*[-–]\s*[0-9*]")
 def parse_pages(pages):
     """첫 페이지 검사일로 명단을 합치고 페이지별 환자 순번을 검증한다."""
     patients = []
+    total_rows = 0
     day = None
     for page_number, text in enumerate(pages, 1):
         location = f"PDF {page_number}쪽"
@@ -45,14 +46,19 @@ def parse_pages(pages):
 
         rows = list(ROW.finditer(body))
         if not rows or len(rows) != len(ID_MARKER.findall(body)):
-            raise ValueError(f"{location}의 차트번호와 수진자명을 모두 구분할 수 없습니다.")
+            raise ValueError(f"{location}의 차트번호, 수진자명, 진료실을 확인해 주세요.")
         first = int(rows[0][1])
-        if first not in (1, len(patients) + 1):
+        if first not in (1, total_rows + 1):
             raise ValueError(f"{location}의 첫 순번을 확인해 주세요.")
         for expected, row in enumerate(rows, first):
             if int(row[1]) != expected or not row[3].strip():
                 raise ValueError(f"{location}의 {expected}번 환자 행을 확인해 주세요.")
-            patients.append((row[2], row[3].strip()))
+            if not row["room_c"]:
+                patients.append((row[2], row[3].strip()))
+        # 다음 페이지 순번에는 제외된 진료실C 행도 포함된다.
+        total_rows += len(rows)
+    if total_rows and not patients:
+        raise ValueError("명단 전체가 진료실C 환자여서 조회할 대상이 없습니다.")
     if not patients:
         raise ValueError("PDF 명단에 환자가 없습니다.")
     return day.isoformat(), patients
