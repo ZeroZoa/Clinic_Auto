@@ -237,6 +237,31 @@ class AutomationTests(unittest.TestCase):
                     lines = app.flatten_patient(app.parse_result_table(html))["검사결과"].splitlines()
                     self.assertEqual(f"{key} : {value}" in lines, value in {"Trace", "2+", "Positive"})
 
+    def test_pending_results_to_excel(self):
+        names = [*app.BASIC_TESTS, *app.BLOOD_LIMITS, "Hct", *app.URINE_TESTS]
+        html = "".join(
+            f'<tr class="rowColor2"><td></td><td>{name}</td><td>결과완료예정일(2026/12/20)</td></tr>'
+            for name in names
+        )
+        record = {"의뢰일": "2026-12-18"}
+        app._format_patient_orders([(record, app.parse_result_table(html))], set())
+        with TemporaryDirectory() as folder:
+            dest = Path(folder) / "결과.xlsx"
+            app._save_results(dest, [("00123", "테스트", record)])
+            wb = load_workbook(dest)
+            self.assertEqual(wb.active["C2"].value.splitlines(), [f"{name} : 검사 미완" for name in names])
+            wb.close()
+
+    def test_pending_is_not_a_measurement(self):
+        values = [("FSH", "3"), ("FSH", "결과 완료<br>예정일 (2026/12/20)"),
+                  ("Hb", "결과완료예정일(2026/12/20)"), ("Hct", "39")]
+        html = "".join(f'<tr class="rowColor2"><td></td><td>{k}</td><td>{v}</td></tr>' for k, v in values)
+        record = {"의뢰일": "2026-12-18"}
+        app._format_patient_orders([(record, app.parse_result_table(html))], set())
+        self.assertIn("FSH : 3 / 검사 미완", record["검사결과"])
+        self.assertIn("Hb : 검사 미완", record["검사결과"])
+        self.assertNotIn("Hct", record["검사결과"])
+
     def test_html_to_excel(self):
         values = [("FSH", "4"), ("LH", "3"), ("Estradiol(E2)", "65"), ("Testosterone", "1.7"),
                   ("Somatomedin-C(IGF-1)", "100"), ("25-(OH) Vitamin D", "22"),

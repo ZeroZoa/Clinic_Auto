@@ -65,6 +65,7 @@ SEL_RESULT_BODY = "#testResultList1"
 # ══════════════════════════════════════════════════════════════════════════
 # 검사항목 매핑 테이블
 # ══════════════════════════════════════════════════════════════════════════
+PENDING_RESULT = "검사 미완"
 BASIC_TESTS = ("FSH", "LH", "E2", "Testosterone", "DHEA-S [ECLIA]", "IGF-1", "HbA1c", "25-(OH) Vitamin D")
 
 # (이하, 이상, 기준 단위). None인 방향에는 표시 기준이 없다.
@@ -276,7 +277,9 @@ def parse_result_table(html: str, unit_index=None) -> list[dict]:
         for br in tds[2].find_all("br"):
             br.replace_with("\n")
         cell = tds[2].get_text(" ", strip=True)
-        if name == "HbA1c":
+        if "".join(cell.split()).startswith(("결과완료예정일", "검사결과완료예정일")):
+            value = PENDING_RESULT
+        elif name == "HbA1c":
             match = NGSP.search(cell)
             value = match.group(1).strip() if match else ""
         else:
@@ -542,6 +545,7 @@ def _format_patient_orders(orders, incomplete_days):
         for record, items in orders
         for item in items
         if item["검사명"] in STIMULATION_TESTS and item["결과"]
+        and item["결과"] != PENDING_RESULT
     )
     repeated_days = {day for (day, _), count in measurements.items() if count >= 2}
     for record, items in orders:
@@ -556,9 +560,13 @@ def _format_patient_orders(orders, incomplete_days):
 
 def flatten_patient(items: list[dict], hormone_note: str = "") -> dict:
     collected = defaultdict(list)
+    pending = set()
     notes = []
     for item in items:
         name, value = item["검사명"], item["결과"]
+        if value == PENDING_RESULT:
+            pending.add(name)
+            continue
         if name in BLOOD_LIMITS and not _at_limit(name, value, item.get("단위", "")):
             continue
         if name in URINE_TESTS and (not value or re.fullmatch(
@@ -573,8 +581,15 @@ def flatten_patient(items: list[dict], hormone_note: str = "") -> dict:
             if collected[name]:
                 collected[name] = [hormone_note]
 
+    # Hb가 미완이면 완료된 Hct를 별도로 출력하지 않는다.
+    show_hct = bool(collected["Hb"])
+    if not show_hct:
+        collected.pop("Hct", None)
+    for name in pending:
+        collected[name].append(PENDING_RESULT)
+
     names = [*BASIC_TESTS, *(name for name in BLOOD_LIMITS if collected[name])]
-    if collected["Hb"]:
+    if show_hct or "Hct" in pending:
         names.append("Hct")
     names.extend(name for name in URINE_TESTS if collected[name])
     lines = [f"{name} : {' / '.join(collected[name]) or 'X'}" for name in names]
